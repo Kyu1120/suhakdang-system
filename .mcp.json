@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "suhakdang-db": {
+      "command": "node",
+      "args": ["${CLAUDE_PROJECT_DIR:-.}/scripts/mcp/db-readonly.mjs"]
+    }
+  }
+}
