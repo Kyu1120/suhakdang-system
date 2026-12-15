@@ -1,9 +1,9 @@
 import { DOMAINS, WEIGHT_BOUNDS, type Domain, type LearnedWeightKey, type WeightKey } from "../domain";
-import { BACKPROP_TRANSFER_RATIO, points, splitSections, weightedScore, type GradedQuestion } from "./scoring";
+import { BACKPROP_TRANSFER_RATIO, points, sortByNumber, weightedScore, type GradedQuestion } from "./scoring";
 import { alphaOf, ema, predictionError, updateSigma } from "./sigma";
 
 /**
- * 채점 결과 → 9대 가중치·sigma·단원 숙련도 업데이트 (CLAUDE.md §3.4, §3.6)
+ * 채점 결과 → 8대 가중치·sigma·단원 숙련도 업데이트 (CLAUDE.md §3.4, §3.6)
  * DB·UI와 분리된 순수 함수. 입력값을 바꾸지 않고 새 값을 돌려준다.
  */
 
@@ -43,13 +43,11 @@ export type MasteryChange = {
 };
 
 export type EvaluateResult = {
-  /** 핵심 구간 전체의 (역전파 보정) 가중 성취도 — 진급 판정용 */
+  /** 시험 전체(복습 + 현 진도)의 (역전파 보정) 가중 성취도 — 진급 판정용 */
   coreWeightedScore: number;
-  /** 핵심 구간 원 점수 (보정 전) */
+  /** 시험 전체 원 점수 (보정 전) */
   rawCoreWeightedScore: number;
   coreScoreByDomain: Partial<Record<Domain, number>>;
-  /** 버퍼 구간 성취도. 버퍼 문항이 없으면 null */
-  bufferScore: number | null;
   weights: Record<WeightKey, number>;
   sigmas: LearnedState;
   streaks: LearnedState;
@@ -61,8 +59,6 @@ export type EvaluateResult = {
 };
 
 export const DEFAULT_MASTERY = 0.5;
-/** 버퍼 정답이 없을 때 w_stretch 감쇠율 (PRD F4) */
-export const STRETCH_DECAY = 0.95;
 
 export const CONCEPT_KEY: Record<Domain, LearnedWeightKey> = {
   ALGEBRA: "wConceptAlgebra",
@@ -78,8 +74,9 @@ function clampWeight(key: WeightKey, v: number) {
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
 export function evaluateAssessment(input: EvaluateInput): EvaluateResult {
-  const { core, buffer } = splitSections(input.questions);
-  if (core.length === 0) throw new Error("핵심 구간 문항이 없습니다.");
+  // 버퍼 구간이 없으므로 시험 전체가 평가 대상이다 (2026-12-15 결정). 이름은 기존 core를 유지한다.
+  const core = sortByNumber(input.questions);
+  if (core.length === 0) throw new Error("채점할 문항이 없습니다.");
 
   const forgive = input.checkedPrereqNodeIds.length > 0;
   const weights = { ...input.weights };
@@ -111,7 +108,7 @@ export function evaluateAssessment(input: EvaluateInput): EvaluateResult {
     };
   }
 
-  // ── 1. 개념력: 영역별 분리 집계 (§3.1). 핵심 구간에 나온 영역만 갱신, 나머지는 건드리지 않는다.
+  // ── 1. 개념력: 영역별 분리 집계 (§3.1). 시험에 나온 영역만 갱신, 나머지는 건드리지 않는다.
   const coreScoreByDomain: EvaluateResult["coreScoreByDomain"] = {};
   for (const d of DOMAINS) {
     const items = core.filter((q) => q.domain === d);
@@ -121,7 +118,7 @@ export function evaluateAssessment(input: EvaluateInput): EvaluateResult {
     learn(CONCEPT_KEY[d], score);
   }
 
-  // ── 2. 공통 가중치 (핵심 구간, 원 점수 기준 §3.6)
+  // ── 2. 공통 가중치 (시험 전체, 원 점수 기준 §3.6)
   const count = (status: GradedQuestion["status"]) => core.filter((q) => q.status === status).length;
   const nCore = core.length;
 
@@ -131,46 +128,16 @@ export function evaluateAssessment(input: EvaluateInput): EvaluateResult {
   if (carelessDenominator > 0) learn("wCareless", count("CALC_ERROR") / carelessDenominator);
   else skip("wCareless", "정답·계산실수 문항이 없어 이번에는 갱신하지 않음");
 
-  const half = Math.floor(nCore / 2);
-  const firstHalf = half > 0 ? weightedScore(core.slice(0, half)) : null;
-  const secondHalf = weightedScore(core.slice(half));
+  // 지구력: 현 진도 구간 안에서만 앞쪽 ⌊n/2⌋문항과 나머지를 비교한다 (2026-12-15 결정).
+  // 복습(중)과 새 진도(하·중·상)의 난이도 차이가 전반·후반 비교에 섞이지 않게 하기 위함이다.
+  const current = core.filter((q) => q.section === "CURRENT");
+  const half = Math.floor(current.length / 2);
+  const firstHalf = half > 0 ? weightedScore(current.slice(0, half)) : null;
+  const secondHalf = weightedScore(current.slice(half));
   if (firstHalf && secondHalf !== null) learn("wStamina", Math.min(1, secondHalf / firstHalf));
-  else skip("wStamina", "전반부 성취도가 0이라 이번에는 갱신하지 않음");
+  else skip("wStamina", half === 0 ? "현 진도 문항이 2개 미만이라 이번에는 갱신하지 않음" : "현 진도 전반부 성취도가 0이라 이번에는 갱신하지 않음");
 
-  // ── 3. 버퍼 구간 → w_stretch 전용 (다른 8개 가중치에는 영향 없음)
-  let bufferScore: number | null = null;
-  if (buffer.length > 0) {
-    bufferScore = weightedScore(buffer);
-    const hasCorrect = buffer.some((q) => q.status === "CORRECT");
-    if (hasCorrect && bufferScore !== null) {
-      const before = input.weights.wStretch;
-      const sigmaBefore = input.sigmas.wStretch;
-      const raised = ema(before, bufferScore, alphaOf(sigmaBefore));
-      const after = clampWeight("wStretch", Math.max(before, raised)); // 상향만
-      const s = updateSigma(sigmaBefore, input.streaks.wStretch, predictionError(bufferScore, before));
-      weights.wStretch = after;
-      sigmas.wStretch = s.sigma;
-      streaks.wStretch = s.streak;
-      changes.wStretch = { before, after, observed: bufferScore, sigmaBefore, sigmaAfter: s.sigma, shock: s.shock };
-    } else {
-      const before = input.weights.wStretch;
-      const after = clampWeight("wStretch", before * STRETCH_DECAY);
-      weights.wStretch = after;
-      changes.wStretch = {
-        before,
-        after,
-        observed: bufferScore,
-        sigmaBefore: input.sigmas.wStretch,
-        sigmaAfter: input.sigmas.wStretch,
-        shock: false,
-        note: "버퍼 정답 없음 → 0.95배 미세 감쇠",
-      };
-    }
-  } else {
-    skip("wStretch", "버퍼 문항 없음");
-  }
-
-  // ── 4. 단원 숙련도: 핵심 구간에 나온 단원마다 EMA (α = 0.5 × 그 영역 개념력 sigma, 갱신 전)
+  // ── 3. 단원 숙련도: 시험에 나온 단원마다 EMA (α = 0.5 × 그 영역 개념력 sigma, 갱신 전)
   const masteryMap = new Map<string, MasteryChange>();
   const nodeIds = [...new Set(core.map((q) => q.nodeId))];
   for (const nodeId of nodeIds) {
@@ -181,7 +148,7 @@ export function evaluateAssessment(input: EvaluateInput): EvaluateResult {
     masteryMap.set(nodeId, { nodeId, before, after: clamp01(ema(before, observed, alpha)), observed, backpropDeduction: 0 });
   }
 
-  // ── 5. 역전파 70:30: 돌려받은 배점 비율만큼 체크된 선수 단원 숙련도에서 균등 차감
+  // ── 4. 역전파 70:30: 돌려받은 배점 비율만큼 체크된 선수 단원 숙련도에서 균등 차감
   const coreTotal = core.reduce((s, q) => s + points(q), 0);
   const currentWrongPoints = core.filter((q) => q.section === "CURRENT" && q.status === "WRONG").reduce((s, q) => s + points(q), 0);
   const transferredShare = forgive ? (BACKPROP_TRANSFER_RATIO * currentWrongPoints) / coreTotal : 0;
@@ -203,7 +170,6 @@ export function evaluateAssessment(input: EvaluateInput): EvaluateResult {
     coreWeightedScore: weightedScore(core, forgive)!,
     rawCoreWeightedScore: weightedScore(core)!,
     coreScoreByDomain,
-    bufferScore,
     weights,
     sigmas,
     streaks,

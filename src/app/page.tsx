@@ -104,8 +104,7 @@ async function Cards() {
                     </Link>
                   </div>
                   <p className="mt-1 text-slate-700">
-                    [총 {upcoming.coreCount + upcoming.bufferCount}문항 / {upcoming.allocatedMinutes}분] 복습 {upcoming.reviewCount} · 현 진도 {upcoming.currentCount} · 버퍼{" "}
-                    {upcoming.bufferCount}
+                    [총 {upcoming.coreCount}문항 / {upcoming.allocatedMinutes}분] 복습 {upcoming.reviewCount} · 현 진도 {upcoming.currentCount}
                   </p>
                   <p className="text-xs text-slate-500">
                     {upcoming.targetNode.gradeLevel} {upcoming.targetNode.unitName}

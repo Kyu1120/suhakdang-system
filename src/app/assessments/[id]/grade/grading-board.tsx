@@ -23,7 +23,6 @@ const DIFF_LABEL: Record<string, string> = { LOW: "하", MID: "중", HIGH: "상"
 const SECTION_UI: Record<Section, { title: string; hint: string }> = {
   REVIEW: { title: "① 복습 구간", hint: "누적 복습·약점 단원" },
   CURRENT: { title: "② 현 진도 구간", hint: "오늘 수업 단원" },
-  BUFFER: { title: "③ 조기 종료 방지 버퍼", hint: "w_stretch 전용 · TIME_OUT은 감점 없음" },
 };
 
 export function GradingBoard({
@@ -93,10 +92,9 @@ export function GradingBoard({
       })),
     [questions, statuses],
   );
-  const core = graded.filter((q) => q.section !== "BUFFER");
-  const buffer = graded.filter((q) => q.section === "BUFFER");
-  const preview = weightedScore(core, checked.length > 0) ?? 0;
-  const bufferPreview = weightedScore(buffer);
+  const review = graded.filter((q) => q.section === "REVIEW");
+  const current = graded.filter((q) => q.section === "CURRENT");
+  const preview = weightedScore(graded, checked.length > 0) ?? 0;
   const counts = STATUS_ORDER.map((s) => [s, statuses.filter((v) => v === s).length] as const);
   const countOf = (qs: GradedQuestion[]) => STATUS_ORDER.map((s) => `${STATUS_UI[s].mark} ${qs.filter((q) => q.status === s).length}`).join(" · ");
   const warnings = gradingWarnings({
@@ -109,7 +107,7 @@ export function GradingBoard({
   });
   const checkedNames = prerequisites.filter((p) => checked.includes(p.id)).map((p) => p.rootCauseLabel ?? p.unitName);
 
-  const sections = (["REVIEW", "CURRENT", "BUFFER"] as Section[])
+  const sections = (["REVIEW", "CURRENT"] as Section[])
     .map((section) => ({ section, items: questions.map((q, i) => ({ q, i })).filter(({ q }) => q.section === section) }))
     .filter((g) => g.items.length > 0);
 
@@ -138,11 +136,8 @@ export function GradingBoard({
           <section
             key={section}
             aria-label={SECTION_UI[section].title}
-            className={`rounded-xl p-5 ring-1 ${section === "BUFFER" ? "border-t-4 border-dashed border-slate-400 bg-slate-100 ring-slate-200" : "bg-white shadow-sm ring-slate-200"}`}
+            className="rounded-xl bg-white p-5 shadow-sm ring-1 ring-slate-200"
           >
-            {section === "BUFFER" && (
-              <p className="-mt-1 mb-3 text-xs font-semibold text-slate-500">▲ 핵심 구간 끝 (1~{core.length}번) — 진급 판정·기본 가중치는 여기까지만 계산</p>
-            )}
             <div className="mb-3 flex items-baseline justify-between gap-3">
               <h2 className="text-sm font-semibold text-slate-900">
                 {SECTION_UI[section].title}
@@ -226,14 +221,9 @@ export function GradingBoard({
             ))}
           </span>
           <span>
-            핵심 가중 성취도 <b className="tabular-nums">{formatPercent(preview)}</b>
+            가중 성취도 <b className="tabular-nums">{formatPercent(preview)}</b>
             {checked.length > 0 && <span className="ml-1 text-xs text-red-600">(역전파 보정)</span>}
           </span>
-          {bufferPreview !== null && (
-            <span>
-              버퍼 <b className="tabular-nums">{formatPercent(bufferPreview)}</b>
-            </span>
-          )}
           <label className="flex items-center gap-2">
             실제 소요
             <input
@@ -267,14 +257,18 @@ export function GradingBoard({
         <section aria-label="채점 반영 전 확인" className="rounded-xl bg-indigo-50 p-5 ring-2 ring-indigo-300">
           <h2 className="text-sm font-semibold text-indigo-950">이대로 반영할까요?</h2>
           <ul className="mt-2 space-y-1 text-sm text-slate-800">
-            <li>
-              핵심 {core.length}문항: <span className="tabular-nums">{countOf(core)}</span> → 핵심 성취도 <b>{formatPercent(preview)}</b>
-            </li>
-            {buffer.length > 0 && (
+            {review.length > 0 && (
               <li>
-                버퍼 {buffer.length}문항: <span className="tabular-nums">{countOf(buffer)}</span>
+                복습 {review.length}문항: <span className="tabular-nums">{countOf(review)}</span>
               </li>
             )}
+            <li>
+              현 진도 {current.length}문항: <span className="tabular-nums">{countOf(current)}</span>
+            </li>
+            <li>
+              전체 {graded.length}문항 성취도 <b>{formatPercent(preview)}</b>
+              {checked.length > 0 && <span className="ml-1 text-xs text-red-600">(역전파 보정)</span>}
+            </li>
             <li>결손 체크: {checkedNames.length ? checkedNames.join(", ") : "없음"}</li>
             <li>실제 소요: {actualMinutes.trim() === "" ? "입력 안 함" : `${actualMinutes}분`}</li>
           </ul>

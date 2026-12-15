@@ -12,7 +12,7 @@ export default function NewStudentPage() {
       </Link>
       <h1 className="mt-2 text-2xl font-bold text-slate-900">신규 학생 등록</h1>
       <p className="mt-1 text-sm text-slate-500">
-        기본 정보와 시작 진도, 초기 관찰을 입력하고 9대 가중치를 확정합니다. 모든 가중치의 불확실성은 Cold Start 값(0.80)에서 시작합니다.
+        기본 정보와 시작 진도, 초기 관찰을 입력하고 8대 가중치를 확정합니다. 모든 가중치의 불확실성은 Cold Start 값(0.80)에서 시작합니다.
       </p>
       <div className="mt-6">
         <Suspense fallback={<p className="text-sm text-slate-500">교육과정 단원을 불러오는 중…</p>}>

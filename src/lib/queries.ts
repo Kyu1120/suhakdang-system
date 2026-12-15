@@ -135,7 +135,6 @@ export async function getAssessmentSetup(studentId: string) {
       wConceptStatistics: true,
       wSpeed: true,
       wStamina: true,
-      wStretch: true,
       classMinutes: true,
       algebraNode: { select: { ...progressNodeSelect, timeMultiplier: true } },
       geometryNode: { select: { ...progressNodeSelect, timeMultiplier: true } },

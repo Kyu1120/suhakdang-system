@@ -3,7 +3,7 @@
 import { useActionState, useMemo, useState } from "react";
 import { Calculator, Plus, Trash2 } from "lucide-react";
 import { createAssessment } from "../actions";
-import { DOMAINS, DOMAIN_LABEL, MINUTES_INPUT_MAX, N_BUFFER, N_CORE_INPUT_MAX, N_CORE_MIN, type Domain } from "@/lib/domain";
+import { DOMAINS, DOMAIN_LABEL, MINUTES_INPUT_MAX, N_CORE_INPUT_MAX, N_CORE_MIN, type Domain } from "@/lib/domain";
 import { mixTotal, type DifficultyMix, type FormState } from "@/lib/assessment-input";
 import type { CurriculumOption, getAssessmentSetup } from "@/lib/queries";
 import { DOMAIN_STYLE } from "@/lib/ui";
@@ -149,7 +149,7 @@ export function AssessmentCreateForm({
           <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg bg-indigo-50 px-3 py-2 text-sm text-indigo-900 ring-1 ring-indigo-200">
             <Calculator className="size-4" aria-hidden />
             <span>
-              엔진 추천: 핵심 <b className="tabular-nums">{suggestion.nCore}</b>문항 + 버퍼 {N_BUFFER} (문항당 예상 {Math.round(suggestion.tExpected)}초)
+              엔진 추천: <b className="tabular-nums">{suggestion.nCore}</b>문항 (문항당 예상 {Math.round(suggestion.tExpected)}초)
             </span>
             <button
               type="button"
@@ -166,7 +166,7 @@ export function AssessmentCreateForm({
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">① 복습 구간</h2>
-            <p className="mt-1 text-sm text-slate-500">약점 대기열 단원이 먼저 채워집니다. 권장 비율은 핵심 문항의 20~30%입니다.</p>
+            <p className="mt-1 text-sm text-slate-500">약점 대기열 단원이 먼저 채워집니다. 권장 비율은 전체 문항의 20~30%입니다.</p>
           </div>
           <button
             type="button"
@@ -224,20 +224,11 @@ export function AssessmentCreateForm({
         </div>
       </section>
 
-      <section className="rounded-xl bg-slate-50 p-6 ring-1 ring-slate-200">
-        <h2 className="text-base font-semibold text-slate-900">③ 조기 종료 방지 버퍼 (고정)</h2>
-        <p className="mt-1 text-sm text-slate-600">
-          현 진도 단원 <b>상 {N_BUFFER}문항</b>을 마지막에 배치합니다. 버퍼 결과는 버퍼 소화력(w_stretch)에만 반영됩니다.
-        </p>
-      </section>
-
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
         <p className="text-sm text-slate-700">
-          총 <b className="tabular-nums">{nCore + N_BUFFER}</b>문항 = 복습 <b className="tabular-nums">{nReview}</b> + 현 진도 <b className="tabular-nums">{nCurrent}</b> + 버퍼 {N_BUFFER}
-          <span className="ml-2 text-slate-500">
-            · 핵심 {nCore}문항 (복습 {Math.round(reviewRatio * 100)}%)
-          </span>
-          {(nCore < N_CORE_MIN || nCore > N_CORE_INPUT_MAX) && <span className="ml-2 text-red-600">핵심 문항은 {N_CORE_MIN}~{N_CORE_INPUT_MAX}개</span>}
+          총 <b className="tabular-nums">{nCore}</b>문항 = 복습 <b className="tabular-nums">{nReview}</b> + 현 진도 <b className="tabular-nums">{nCurrent}</b>
+          <span className="ml-2 text-slate-500">· 복습 {Math.round(reviewRatio * 100)}%</span>
+          {(nCore < N_CORE_MIN || nCore > N_CORE_INPUT_MAX) && <span className="ml-2 text-red-600">문항 수는 {N_CORE_MIN}~{N_CORE_INPUT_MAX}개</span>}
           {nCore >= N_CORE_MIN && nReview > 0 && (reviewRatio < 0.2 || reviewRatio > 0.3) && (
             <span className="ml-2 text-amber-600">권장 복습 비율(20~30%) 밖</span>
           )}

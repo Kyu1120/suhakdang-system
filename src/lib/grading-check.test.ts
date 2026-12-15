@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { gradingWarnings } from "./grading-check";
 
-const q = (section: "REVIEW" | "CURRENT" | "BUFFER", status: "CORRECT" | "WRONG" | "TIME_OUT" | "CALC_ERROR") => ({ section, status });
+const q = (section: "REVIEW" | "CURRENT", status: "CORRECT" | "WRONG" | "TIME_OUT" | "CALC_ERROR") => ({ section, status });
 const base = { coreScore: 0.7, conceptWeight: 0.6, checkedCount: 0, allocatedMinutes: 180, actualMinutes: null, questions: [q("CURRENT", "WRONG"), q("CURRENT", "CORRECT")] };
 
 describe("채점 이상 입력 경고", () => {
@@ -25,8 +25,8 @@ describe("채점 이상 입력 경고", () => {
     expect(gradingWarnings({ ...base, actualMinutes: 91 })).toHaveLength(0);
     expect(gradingWarnings({ ...base, actualMinutes: 269 })).toHaveLength(0);
   });
-  it("전부 O(버퍼 포함)면 경고", () => {
-    expect(gradingWarnings({ ...base, coreScore: 0.6, questions: [q("CURRENT", "CORRECT"), q("BUFFER", "CORRECT")] }).some((x) => x.includes("모든 문항"))).toBe(true);
+  it("전부 O면 경고", () => {
+    expect(gradingWarnings({ ...base, coreScore: 0.6, questions: [q("CURRENT", "CORRECT"), q("REVIEW", "CORRECT")] }).some((x) => x.includes("모든 문항"))).toBe(true);
   });
 });
 

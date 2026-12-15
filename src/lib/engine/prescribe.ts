@@ -1,7 +1,7 @@
-import { CONCEPT_EXPLANATION_MINUTES, N_BUFFER, N_CORE_MIN } from "../domain";
+import { CONCEPT_EXPLANATION_MINUTES, N_CORE_MIN } from "../domain";
 
 /**
- * 출제 처방(동적 문항 수·3단 구성)과 진도 판정 (CLAUDE.md §3.3, §3.5, §3.7)
+ * 출제 처방(동적 문항 수·복습/현 진도 구성)과 진도 판정 (CLAUDE.md §3.3, §3.5, §3.7)
  * DB·UI와 분리된 순수 함수.
  */
 
@@ -23,7 +23,6 @@ export type NCoreInput = {
   wSpeed: number;
   wConcept: number;
   wStamina: number;
-  wStretch: number;
 };
 
 export type NCoreResult = {
@@ -41,7 +40,7 @@ export function computeNCore(i: NCoreInput): NCoreResult {
   const ratio = difficultyRatio(i.wConcept);
   const sEffective = 0.6 * i.wSpeed + 0.4 * i.wConcept;
   const tExpected = (i.kUnit * (60 * ratio.low + 120 * ratio.mid + 210 * ratio.high)) / 9 / sEffective;
-  const raw = ((i.minutes * 60) / tExpected) * (0.7 + 0.3 * i.wStamina) * (1 + 0.25 * i.wStretch);
+  const raw = ((i.minutes * 60) / tExpected) * (0.7 + 0.3 * i.wStamina);
   // 정확히 x.5인 값이 부동소수 오차로 x.4999…가 되어 내림되지 않도록 r9로 정리한 뒤 반올림한다
   return { ratio, sEffective, tExpected, raw, nCore: clampCore(Math.round(r9(raw))) };
 }
@@ -174,11 +173,9 @@ export type TestPlan = NCoreResult & {
   nCurrent: number;
   review: ReviewRow[];
   current: Mix;
-  buffer: { high: number };
-  nTotal: number;
 };
 
-/** 다음 시험 3단 구성 전체 (nCoreOverride: AI·선생님이 조정한 N_core) */
+/** 다음 시험 구성 전체 (복습 + 현 진도, 버퍼 없음 — 2026-12-15 결정) (nCoreOverride: AI·선생님이 조정한 N_core) */
 export function planTest(input: NCoreInput & { candidates: ReviewCandidate[]; weakness: { any: boolean; high: boolean }; nCoreOverride?: number }): TestPlan {
   const base = computeNCore(input);
   const nCore = input.nCoreOverride === undefined ? base.nCore : clampCore(input.nCoreOverride);
@@ -194,8 +191,6 @@ export function planTest(input: NCoreInput & { candidates: ReviewCandidate[]; we
     nCurrent,
     review: rows,
     current: distributeMix(nCurrent, base.ratio),
-    buffer: { high: N_BUFFER },
-    nTotal: nCore + N_BUFFER,
   };
 }
 
@@ -210,7 +205,7 @@ export const CONDITIONAL_MARGIN = 0.15;
 export const DOWNGRADE_MARGIN = 0.3;
 
 export type DecideInput = {
-  /** 핵심 구간 (역전파 보정) 가중 성취도 */
+  /** 시험 전체 (역전파 보정) 가중 성취도 */
   score: number;
   targetMastery: number;
   retryCount: number;
@@ -296,8 +291,8 @@ export function weakestPrerequisite(prereqIds: string[], masteries: Record<strin
 }
 
 /**
- * 약점 대기열 해소·순환 (§3.7, 2026-12-15 결정). 채점 직후 핵심 구간 결과로 판단한다 (버퍼는 제외).
- * - 핵심 구간(복습·현 진도 어디든)에 나온 약점 단원의 (보정) 가중 성취도 ≥ target_mastery → 해소
+ * 약점 대기열 해소·순환 (§3.7, 2026-12-15 결정). 채점 직후 시험 전체(복습 + 현 진도) 결과로 판단한다.
+ * - 시험(복습·현 진도 어디든)에 나온 약점 단원의 (보정) 가중 성취도 ≥ target_mastery → 해소
  * - 나왔지만 못 미치면 → 같은 우선순위의 맨 뒤로 (queuedAt 갱신)
  * - 이번 채점에서 선생님이 결손으로 체크한 단원은 해소하지 않는다 (선생님 관찰이 우선, HIGH로 다시 올라간다)
  * - 이번 시험에 나오지 않은 단원은 그대로 둔다
@@ -305,7 +300,7 @@ export function weakestPrerequisite(prereqIds: string[], masteries: Record<strin
  */
 export function weaknessOutcome(input: {
   entries: { id: string; nodeId: string }[];
-  /** 핵심 구간 단원별 가중 성취도 (나오지 않은 단원은 null) */
+  /** 시험에 나온 단원별 가중 성취도 (나오지 않은 단원은 null) */
   unitScores: { nodeId: string; observed: number | null }[];
   targetMastery: number;
   checkedNodeIds: string[];

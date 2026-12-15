@@ -29,14 +29,13 @@ export function PlanSummary({ rx }: { rx: Prescription }) {
   const range = (start: number, count: number) => (count === 0 ? "" : count === 1 ? `${start}번` : `${start}~${start + count - 1}번`);
   const reviewRange = range(1, p.nReview);
   const currentRange = range(p.nReview + 1, p.nCurrent);
-  const bufferRange = range(p.nCore + 1, p.nTotal - p.nCore);
   const t = rx.transition.testTargetNode;
   return (
     <div className="rounded-lg bg-slate-50 p-4 text-sm ring-1 ring-slate-200">
       <p className="font-semibold text-slate-900">
-        [총 {p.nTotal}문항 / 풀이 {p.minutes}분]
+        [총 {p.nCore}문항 / 풀이 {p.minutes}분]
         <span className="ml-2 font-normal text-slate-500">
-          핵심 {p.nCore} + 버퍼 {p.nTotal - p.nCore} · 문항당 예상 {Math.round(p.tExpected)}초
+          복습 {p.nReview} + 현 진도 {p.nCurrent} · 문항당 예상 {Math.round(p.tExpected)}초
         </span>
       </p>
       <ul className="mt-2 space-y-1.5 text-slate-700">
@@ -53,10 +52,6 @@ export function PlanSummary({ rx }: { rx: Prescription }) {
         <li>
           <span className="inline-block w-36 text-slate-500">현 진도 구간 ({currentRange})</span>[{t.gradeLevel} {t.unitName}] 하 {p.current.low} / 중 {p.current.mid} / 상{" "}
           {p.current.high}
-        </li>
-        <li>
-          <span className="inline-block w-36 text-slate-500">버퍼 구간 ({bufferRange})</span>[{t.unitName} 심화] 상 {p.nTotal - p.nCore}
-          <span className="ml-1 text-xs text-slate-400">(조기 종료 방지)</span>
         </li>
       </ul>
     </div>
@@ -104,7 +99,7 @@ export function PrescriptionCard({
           {adjusted && (
             <div className="mt-2 rounded-lg bg-indigo-50 px-3 py-2 text-xs text-indigo-900 ring-1 ring-indigo-200">
               <p className="font-semibold">
-                AI 조정 제안 · 엔진 값: {DECISION_LABEL[rx.engine.decision]}, 핵심 {rx.engine.nCore}문항 → 제안: {DECISION_LABEL[rx.decision]}, 핵심 {rx.plan.nCore}문항
+                AI 조정 제안 · 엔진 값: {DECISION_LABEL[rx.engine.decision]}, {rx.engine.nCore}문항 → 제안: {DECISION_LABEL[rx.decision]}, {rx.plan.nCore}문항
               </p>
               <p className="mt-1">{rx.adjustmentReason}</p>
             </div>
@@ -119,7 +114,7 @@ export function PrescriptionCard({
               <dd className="text-xs text-slate-500">보충 횟수 → {rx.transition.retryCountAfter}회</dd>
             </div>
             <div className="rounded-lg bg-slate-50 px-3 py-2">
-              <dt className="text-xs text-slate-500">이번 핵심 성취도</dt>
+              <dt className="text-xs text-slate-500">이번 성취도</dt>
               <dd className="text-lg font-semibold tabular-nums text-slate-900">{formatPercent(rx.score)}</dd>
               {rx.remediationFocus !== "NONE" && <dd className="text-xs text-slate-500">보충 방향: {FOCUS_LABEL[rx.remediationFocus]}</dd>}
             </div>

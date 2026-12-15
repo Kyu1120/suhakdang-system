@@ -4,7 +4,7 @@ import { DOMAIN_STYLE } from "@/lib/ui";
 type Values = Record<WeightKey, number> & Record<SigmaKey, number>;
 
 /**
- * 9대 가중치 벡터 시각화.
+ * 8대 가중치 벡터 시각화.
  * 학습되는 가중치는 막대(현재값) 위에 ±sigma 범위를 옅은 띠로 겹쳐 '얼마나 확실한 추정인지'를 함께 보여준다.
  */
 export function WeightVector({ values }: { values: Values }) {

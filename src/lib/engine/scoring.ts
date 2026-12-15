@@ -34,11 +34,7 @@ export function weightedScore(questions: GradedQuestion[], forgive = false): num
   return questions.reduce((s, q) => s + earnedPoints(q, forgive), 0) / total;
 }
 
-/** 핵심 구간(복습 + 현 진도)과 버퍼 구간으로 나눈다. 문항 번호 순으로 정렬해 돌려준다. */
-export function splitSections(questions: GradedQuestion[]) {
-  const sorted = [...questions].sort((a, b) => a.questionNum - b.questionNum);
-  return {
-    core: sorted.filter((q) => q.section !== "BUFFER"),
-    buffer: sorted.filter((q) => q.section === "BUFFER"),
-  };
+/** 시험 문항(복습 + 현 진도) 전체를 문항 번호 순으로 정렬해 돌려준다. 버퍼 구간은 없다 (2026-12-15 결정). */
+export function sortByNumber(questions: GradedQuestion[]) {
+  return [...questions].sort((a, b) => a.questionNum - b.questionNum);
 }

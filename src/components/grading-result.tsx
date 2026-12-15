@@ -30,8 +30,7 @@ export function GradingResult({ snapshot, highlight }: { snapshot: WeightSnapsho
       </h2>
 
       <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Stat label="핵심 가중 성취도" value={formatPercent(s.coreWeightedScore)} sub={s.backprop.applied ? `원 점수 ${formatPercent(s.rawCoreWeightedScore)}` : "진급 판정 기준"} />
-        <Stat label="버퍼 성취도" value={s.bufferScore === null ? "–" : formatPercent(s.bufferScore)} sub="w_stretch 전용" />
+        <Stat label="가중 성취도" value={formatPercent(s.coreWeightedScore)} sub={s.backprop.applied ? `원 점수 ${formatPercent(s.rawCoreWeightedScore)}` : "진급 판정 기준"} />
         {DOMAINS.filter((d) => s.coreScoreByDomain[d] !== undefined).map((d) => (
           <Stat key={d} label={`${DOMAIN_LABEL[d]} 영역 성취도`} value={formatPercent(s.coreScoreByDomain[d]!)} />
         ))}
@@ -39,7 +38,7 @@ export function GradingResult({ snapshot, highlight }: { snapshot: WeightSnapsho
 
       {s.backprop.applied && (
         <p className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-800 ring-1 ring-red-200">
-          역전파 적용: 현 진도 X 감점의 70% (핵심 배점의 {formatPercent(s.backprop.transferredShare)})를 체크된 선수 단원으로 넘겼습니다 · 단원당{" "}
+          역전파 적용: 현 진도 X 감점의 70% (시험 전체 배점의 {formatPercent(s.backprop.transferredShare)})를 체크된 선수 단원으로 넘겼습니다 · 단원당{" "}
           {s.backprop.perNodeDeduction.toFixed(3)} 차감
         </p>
       )}

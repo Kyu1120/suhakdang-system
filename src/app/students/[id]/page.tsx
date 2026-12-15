@@ -144,7 +144,7 @@ async function Profile({
             </>
           ) : (
             <p className="text-sm text-slate-500">
-              직접 만든 시험 · 총 {upcoming.coreCount + upcoming.bufferCount}문항 / {upcoming.allocatedMinutes}분
+              직접 만든 시험 · 총 {upcoming.coreCount}문항 / {upcoming.allocatedMinutes}분
             </p>
           )}
         </section>
@@ -165,11 +165,11 @@ async function Profile({
       </section>
 
       <div className="grid gap-6 lg:grid-cols-5">
-        {/* 9대 가중치 벡터 */}
+        {/* 8대 가중치 벡터 */}
         <section aria-labelledby="weights-heading" className="rounded-xl bg-white p-6 shadow-sm ring-1 ring-slate-200 lg:col-span-3">
           <div className="mb-4 flex items-baseline justify-between gap-3">
             <h2 id="weights-heading" className="text-base font-semibold text-slate-900">
-              9대 가중치 벡터
+              8대 가중치 벡터
             </h2>
             <p className="text-xs text-slate-400">옅은 띠 = ±sigma (추정 불확실성)</p>
           </div>
@@ -252,7 +252,7 @@ async function Profile({
                   <span className="min-w-0">
                     <span className="block truncate text-slate-800">{a.targetNode.unitName}</span>
                     <span className="text-xs text-slate-400">
-                      {formatDate(a.createdAt)} · {a.coreCount}+{a.bufferCount}문항
+                      {formatDate(a.createdAt)} · {a.coreCount}문항
                     </span>
                   </span>
                   {a.status === "PRESCRIBED" ? (
@@ -423,7 +423,7 @@ function conceptOf(s: StudentProfile["student"], d: Domain) {
 }
 
 function isColdStart(s: StudentProfile["student"]) {
-  return [s.sigmaConceptAlgebra, s.sigmaConceptGeometry, s.sigmaConceptStatistics, s.sigmaSpeed, s.sigmaCareless, s.sigmaStamina, s.sigmaStretch].every(
+  return [s.sigmaConceptAlgebra, s.sigmaConceptGeometry, s.sigmaConceptStatistics, s.sigmaSpeed, s.sigmaCareless, s.sigmaStamina].every(
     (v) => v === SIGMA_COLD_START,
   );
 }

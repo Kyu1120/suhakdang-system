@@ -7,7 +7,7 @@ export const MINUTES_RATIO_WARNING: readonly [number, number] = [0.5, 1.5];
 
 export type GradingCheckInput = {
   questions: Pick<GradedQuestion, "section" | "status">[];
-  /** 핵심 구간 (보정) 가중 성취도 미리보기 */
+  /** 시험 전체 (보정) 가중 성취도 미리보기 */
   coreScore: number;
   /** 시험 영역의 현재 개념력 */
   conceptWeight: number;
@@ -18,7 +18,7 @@ export type GradingCheckInput = {
 
 /**
  * 채점 제출 전 이상 입력 경고 (막지 않고 다시 보게만 한다).
- * - 핵심 성취도가 시험 영역 개념력과 0.30 이상 차이
+ * - 시험 성취도가 시험 영역 개념력과 0.30 이상 차이
  * - 결손 체크했는데 현 진도 X가 없음 (역전파가 옮길 감점이 없음)
  * - 실제 소요 시간이 시험 시간의 50% 이하 또는 150% 이상
  * - 모든 문항이 O (기본값 그대로 제출했을 수 있음)
@@ -27,7 +27,7 @@ export function gradingWarnings(i: GradingCheckInput): string[] {
   const out: string[] = [];
   const pct = (v: number) => `${Math.round(v * 100)}%`;
   if (Math.abs(i.coreScore - i.conceptWeight) >= SCORE_GAP_WARNING - 1e-9) {
-    out.push(`이번 핵심 성취도 ${pct(i.coreScore)}가 평소 개념력 ${pct(i.conceptWeight)}와 ${Math.round(Math.abs(i.coreScore - i.conceptWeight) * 100)}%p 차이 납니다. 채점이 맞는지 확인해 주세요.`);
+    out.push(`이번 성취도 ${pct(i.coreScore)}가 평소 개념력 ${pct(i.conceptWeight)}와 ${Math.round(Math.abs(i.coreScore - i.conceptWeight) * 100)}%p 차이 납니다. 채점이 맞는지 확인해 주세요.`);
   }
   if (i.checkedCount > 0 && !i.questions.some((q) => q.section === "CURRENT" && q.status === "WRONG")) {
     out.push("결손 선수 단원을 체크했지만 현 진도 X(오답)가 없어 역전파로 옮길 감점이 없습니다. 선수 단원은 약점 대기열(HIGH)에만 등록됩니다.");

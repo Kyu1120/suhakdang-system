@@ -136,7 +136,6 @@ async function commit(
         coreCount: plan.nCore,
         reviewCount: plan.nReview,
         currentCount: plan.nCurrent,
-        bufferCount: questions.length - plan.nCore,
         predictedScore: s[CONCEPT_FIELD[testTarget.domain]],
         aiPrescriptionJson: JSON.stringify(final),
         prescriptionSource: final.source,
@@ -173,7 +172,7 @@ const ModifySchema = z.object({
     .string()
     .trim()
     .transform((v) => (v === "" ? undefined : Number(v)))
-    .pipe(z.number().int("정수로 입력하세요.").min(N_CORE_MIN, `핵심 문항은 ${N_CORE_MIN}개 이상`).max(N_CORE_INPUT_MAX, `핵심 문항은 ${N_CORE_INPUT_MAX}개 이하`).optional()),
+    .pipe(z.number().int("정수로 입력하세요.").min(N_CORE_MIN, `문항 수는 ${N_CORE_MIN}개 이상`).max(N_CORE_INPUT_MAX, `문항 수는 ${N_CORE_INPUT_MAX}개 이하`).optional()),
   note: z.string().trim().min(1, "수정 이유를 한 줄 남겨 주세요. 다음 AI 처방에 반영됩니다.").max(200, "200자 이하로 적어 주세요."),
   /** 해소를 확정할 약점 항목 (처방전의 해소 예정 목록 중 체크한 것) */
   resolveIds: z.array(z.string()),

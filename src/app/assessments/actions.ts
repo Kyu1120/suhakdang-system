@@ -48,7 +48,6 @@ export async function createAssessment(_prev: FormState, formData: FormData): Pr
   const planned = buildQuestions(input, targetNodeId);
   const reviewCount = planned.filter((q) => q.section === "REVIEW").length;
   const currentCount = planned.filter((q) => q.section === "CURRENT").length;
-  const bufferCount = planned.filter((q) => q.section === "BUFFER").length;
 
   const assessment = await prisma.assessment.create({
     data: {
@@ -59,7 +58,6 @@ export async function createAssessment(_prev: FormState, formData: FormData): Pr
       coreCount: reviewCount + currentCount,
       reviewCount,
       currentCount,
-      bufferCount,
       predictedScore: student[CONCEPT_KEY[input.domain]],
       questions: { create: planned.map((q) => ({ ...q, status: "CORRECT" })) },
     },
@@ -69,7 +67,7 @@ export async function createAssessment(_prev: FormState, formData: FormData): Pr
   redirect(`/assessments/${assessment.id}/grade`);
 }
 
-/** 채점 완료 → 엔진으로 9대 가중치·sigma·단원 숙련도 업데이트, 역전파, WeaknessQueue 등록 */
+/** 채점 완료 → 엔진으로 8대 가중치·sigma·단원 숙련도 업데이트, 역전파, WeaknessQueue 등록 */
 export async function gradeAssessment(_prev: FormState, formData: FormData): Promise<FormState> {
   let statuses: unknown;
   try {
@@ -118,7 +116,7 @@ export async function gradeAssessment(_prev: FormState, formData: FormData): Pro
 
   const s = assessment.student;
   const pick = (f: (k: LearnedWeightKey) => number) => Object.fromEntries(LEARNED_WEIGHT_KEYS.map((k) => [k, f(k)])) as LearnedState;
-  const touchedNodeIds = [...new Set([...questions.filter((q) => q.section !== "BUFFER").map((q) => q.nodeId), ...checked])];
+  const touchedNodeIds = [...new Set([...questions.map((q) => q.nodeId), ...checked])];
   const masteryRows = await prisma.studentNodeMastery.findMany({ where: { studentId: s.id, nodeId: { in: touchedNodeIds } } });
 
   const result = evaluateAssessment({
@@ -131,7 +129,6 @@ export async function gradeAssessment(_prev: FormState, formData: FormData): Pro
       wSpeed: s.wSpeed,
       wCareless: s.wCareless,
       wStamina: s.wStamina,
-      wStretch: s.wStretch,
       targetMastery: s.targetMastery,
       maxRetryLimit: s.maxRetryLimit,
     },
@@ -148,7 +145,6 @@ export async function gradeAssessment(_prev: FormState, formData: FormData): Pro
     version: 1,
     coreWeightedScore: result.coreWeightedScore,
     rawCoreWeightedScore: result.rawCoreWeightedScore,
-    bufferScore: result.bufferScore,
     coreScoreByDomain: result.coreScoreByDomain,
     changes: result.changes,
     masteryChanges: result.masteryChanges.map((m) => {
@@ -190,7 +186,6 @@ export async function gradeAssessment(_prev: FormState, formData: FormData): Pro
         gradedAt: now,
         actualMinutes: input.actualMinutes,
         coreWeightedScore: result.coreWeightedScore,
-        bufferScore: result.bufferScore,
         checkedPrereqIds: JSON.stringify(checked),
         weightSnapshot: JSON.stringify(snapshot),
       },
@@ -277,7 +272,6 @@ export async function undoGrading(_prev: FormState, formData: FormData): Promise
         gradedAt: null,
         actualMinutes: null,
         coreWeightedScore: null,
-        bufferScore: null,
         checkedPrereqIds: null,
         weightSnapshot: null,
         gradingUndo: null,

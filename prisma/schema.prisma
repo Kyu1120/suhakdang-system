@@ -32,14 +32,13 @@ model Student {
   statisticsNode       CurriculumNode? @relation("StatisticsProgress", fields: [statisticsNodeId], references: [id], onDelete: SetNull)
   statisticsRetryCount Int             @default(0)
 
-  // 9대 가중치 (CLAUDE.md §3.2)
+  // 8대 가중치 (CLAUDE.md §3.2)
   wConceptAlgebra    Float @default(0.5) // 0.1 ~ 1.0
   wConceptGeometry   Float @default(0.5) // 0.1 ~ 1.0
   wConceptStatistics Float @default(0.5) // 0.1 ~ 1.0
   wSpeed             Float @default(0.5) // 0.1 ~ 1.0
   wCareless          Float @default(0.3) // 0.0 ~ 1.0 (높을수록 실수 잦음)
   wStamina           Float @default(0.5) // 0.1 ~ 1.0
-  wStretch           Float @default(0.2) // 0.0 ~ 1.0
   targetMastery      Float @default(0.75) // 0.60 ~ 0.95 (선생님 설정값)
   maxRetryLimit      Int   @default(2) // 1 ~ 3 (선생님 설정값)
   classMinutes       Int   @default(180) // 수업 시간(분). 문항 수 산출의 T_available 기준 (§3.7)
@@ -52,7 +51,6 @@ model Student {
   sigmaSpeed             Float @default(0.8)
   sigmaCareless          Float @default(0.8)
   sigmaStamina           Float @default(0.8)
-  sigmaStretch           Float @default(0.8)
 
   // 급변(Shock) 감지: 학습 가중치별 예측 ±0.20 이탈 연속 횟수 (2회 연속 시 sigma 재상승, CLAUDE.md §3.6)
   shockStreakAlgebra    Int @default(0)
@@ -61,7 +59,6 @@ model Student {
   shockStreakSpeed      Int @default(0)
   shockStreakCareless   Int @default(0)
   shockStreakStamina    Int @default(0)
-  shockStreakStretch    Int @default(0)
 
   // 초기 프로파일링 입력
   intuitionTags String? // JSON 배열: ["#계산실수잦음", "#후반집중력저하", ...]
@@ -140,16 +137,14 @@ model Assessment {
   allocatedMinutes Int // 할당 시험 시간 (분)
   actualMinutes    Int? // 실제 소요 시간 (분)
 
-  // 3단 문항 구성 (CLAUDE.md §3.3): N_total = N_core + N_buffer, N_core = N_review + N_current
+  // 문항 구성 (CLAUDE.md §3.3): N_core = N_review + N_current (버퍼 없음, 2026-12-15 결정)
   coreCount    Int // N_core (5 이상, 상한 없음)
   reviewCount  Int // N_review
   currentCount Int // N_current
-  bufferCount  Int @default(5) // N_buffer
 
   // 산출 결과
   predictedScore    Float? // 출제 시점 예측 성취도 (급변 감지 비교용)
-  coreWeightedScore Float? // 핵심 구간 난이도 가중 성취도
-  bufferScore       Float? // 버퍼 구간 성취도
+  coreWeightedScore Float? // 시험 전체 난이도 가중 성취도
   checkedPrereqIds  String? // 선생님이 체크한 결손 선수 단원 ID JSON 배열
   weightSnapshot    String? // 업데이트 전/후 가중치·sigma·단원 숙련도 JSON (결과 화면 변화량 시각화용)
   gradingUndo       String? // 채점 취소용: 채점 직전 상태(가중치·sigma·연속 이탈·숙련도·약점·처방) JSON. 취소·확정 시 비움
@@ -178,7 +173,7 @@ model QuestionResult {
   id           String @id @default(cuid())
   assessmentId String
   questionNum  Int
-  section      String // "REVIEW" | "CURRENT" | "BUFFER"
+  section      String // "REVIEW" | "CURRENT"
   nodeId       String // 해당 문항의 출제 단원 (복합 시험 영역 분리 집계 기준)
   difficulty   String // "LOW" | "MID" | "HIGH"
   status       String @default("CORRECT") // "CORRECT" | "WRONG" | "TIME_OUT" | "CALC_ERROR"

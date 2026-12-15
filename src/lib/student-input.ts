@@ -69,7 +69,6 @@ export const StudentCreateSchema = z.object({
   wSpeed: bounded("wSpeed"),
   wCareless: bounded("wCareless"),
   wStamina: bounded("wStamina"),
-  wStretch: bounded("wStretch"),
   targetMastery: bounded("targetMastery"),
   maxRetryLimit: bounded("maxRetryLimit").int("정수여야 합니다."),
   classMinutes: ClassMinutesSchema,

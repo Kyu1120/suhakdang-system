@@ -223,9 +223,9 @@ export function StudentForm({ options }: { options: Record<Domain, CurriculumOpt
         </div>
       </Section>
 
-      {/* 4. 9대 가중치 */}
+      {/* 4. 8대 가중치 */}
       <Section
-        title="초기 가중치 (9대 파라미터)"
+        title="초기 가중치 (8대 파라미터)"
         hint="관찰한 만큼만 조정하세요. 모르는 항목은 기본값으로 두면 첫 시험 결과로 빠르게 보정됩니다."
         action={
           <button type="button" onClick={resetWeights} className="inline-flex items-center gap-1 text-sm text-slate-600 hover:text-slate-900">

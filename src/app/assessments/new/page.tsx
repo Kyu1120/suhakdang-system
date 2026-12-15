@@ -50,7 +50,6 @@ async function Setup({ searchParams }: { searchParams: PageProps<"/assessments/n
       wSpeed: student.wSpeed,
       wConcept: student[CONCEPT[d]],
       wStamina: student.wStamina,
-      wStretch: student.wStretch,
       candidates,
       weakness,
     };

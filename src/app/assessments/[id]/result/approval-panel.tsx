@@ -159,7 +159,7 @@ export function ApprovalPanel({
               />
             </label>
             <label className="text-sm text-slate-700">
-              핵심 문항 수 N_core <span className="text-xs text-slate-400">({N_CORE_MIN} 이상, 비우면 풀이 시간으로 자동 계산 · 버퍼 5 별도)</span>
+              문항 수 N_core <span className="text-xs text-slate-400">({N_CORE_MIN} 이상, 비우면 풀이 시간으로 자동 계산)</span>
               <input
                 name="nCore"
                 type="number"

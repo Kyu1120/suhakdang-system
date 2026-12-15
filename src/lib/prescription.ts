@@ -57,7 +57,6 @@ export const PlanSchema = z.object({
   nCore: z.number().int(),
   nReview: z.number().int(),
   nCurrent: z.number().int(),
-  nTotal: z.number().int(),
   tExpected: z.number(),
   sEffective: z.number(),
   ratio: MixSchema,
@@ -306,7 +305,6 @@ export async function resolveNext(ctx: PrescriptionContext, decision: Decision, 
     wSpeed: s.wSpeed,
     wConcept: s[CONCEPT_FIELD[testDomain]],
     wStamina: s.wStamina,
-    wStretch: s.wStretch,
     candidates,
     weakness: weaknessFlags,
     nCoreOverride: opts.nCoreOverride,
@@ -317,7 +315,6 @@ export async function resolveNext(ctx: PrescriptionContext, decision: Decision, 
     nCore: p.nCore,
     nReview: p.nReview,
     nCurrent: p.nCurrent,
-    nTotal: p.nTotal,
     tExpected: p.tExpected,
     sEffective: p.sEffective,
     ratio: p.ratio,
@@ -370,12 +367,12 @@ function engineDecision(ctx: PrescriptionContext) {
   });
   const t = s.targetMastery;
   const reasons: Record<Decision, string> = {
-    ADVANCE: `핵심 성취도 ${pct(ctx.score)}가 목표 ${pct(t)} 이상입니다.`,
-    CONDITIONAL: `핵심 성취도 ${pct(ctx.score)}로 목표 ${pct(t)}에는 못 미치지만, 같은 단원 체류 ${ctx.retryCount}회로 한도(${s.maxRetryLimit}회)에 도달했고 목표 − 15%p(${pct(t - 0.15)}) 이상이라 진도 정체를 막기 위해 조건부로 진급합니다.`,
+    ADVANCE: `성취도 ${pct(ctx.score)}가 목표 ${pct(t)} 이상입니다.`,
+    CONDITIONAL: `성취도 ${pct(ctx.score)}로 목표 ${pct(t)}에는 못 미치지만, 같은 단원 체류 ${ctx.retryCount}회로 한도(${s.maxRetryLimit}회)에 도달했고 목표 − 15%p(${pct(t - 0.15)}) 이상이라 진도 정체를 막기 위해 조건부로 진급합니다.`,
     REMEDIATE: ctx.sideTest
       ? `이번 시험은 현 진도(${ctx.trackNode.unitName})가 아닌 단원 시험이라 진급 판정 없이 현 진도로 돌아갑니다.`
-      : `핵심 성취도 ${pct(ctx.score)}가 목표 ${pct(t)}에 못 미쳐 같은 단원을 보충합니다 (체류 ${ctx.retryCount + 1}회째 / 한도 ${s.maxRetryLimit}회).`,
-    DOWNGRADE: `핵심 성취도 ${pct(ctx.score)}가 목표 − 30%p(${pct(t - 0.3)}) 미만이라, 다음 시험은 숙련도가 가장 낮은 선수 단원 ${ctx.downgradeNode?.unitName ?? ""}로 내려 기초를 다집니다.`,
+      : `성취도 ${pct(ctx.score)}가 목표 ${pct(t)}에 못 미쳐 같은 단원을 보충합니다 (체류 ${ctx.retryCount + 1}회째 / 한도 ${s.maxRetryLimit}회).`,
+    DOWNGRADE: `성취도 ${pct(ctx.score)}가 목표 − 30%p(${pct(t - 0.3)}) 미만이라, 다음 시험은 숙련도가 가장 낮은 선수 단원 ${ctx.downgradeNode?.unitName ?? ""}로 내려 기초를 다집니다.`,
   };
   return { decision, reason: reasons[decision] };
 }
@@ -439,8 +436,8 @@ type AiOutput = z.infer<typeof AiOutputSchema>;
 const SYSTEM_PROMPT = `당신은 중학교 수학 학원 선생님을 돕는 수업 처방 보조입니다. 학생 한 명의 최근 시험 분석을 읽고, 선생님이 승인하거나 고칠 다음 수업 처방 초안을 씁니다.
 
 규칙:
-- 진도 판정과 핵심 문항 수(nCore)는 수식 엔진이 이미 계산한 값이 기준입니다. 학생 데이터나 선생님 교정 이력에 분명한 근거가 있을 때만 다른 값을 제안하고, 그 근거를 adjustmentReason에 한두 문장으로 적습니다. 엔진 값을 그대로 쓰면 adjustmentReason은 빈 문자열입니다.
-- decision은 주어진 허용 판정 중 하나, nCore는 ${N_CORE_MIN} 이상 정수입니다(상한 없음). 버퍼 5문항은 항상 별도로 붙으므로 nCore에 넣지 않습니다.
+- 진도 판정과 문항 수(nCore)는 수식 엔진이 이미 계산한 값이 기준입니다. 학생 데이터나 선생님 교정 이력에 분명한 근거가 있을 때만 다른 값을 제안하고, 그 근거를 adjustmentReason에 한두 문장으로 적습니다. 엔진 값을 그대로 쓰면 adjustmentReason은 빈 문자열입니다.
+- decision은 주어진 허용 판정 중 하나, nCore는 ${N_CORE_MIN} 이상 정수입니다(상한 없음). nCore는 복습과 현 진도를 합친 시험 전체 문항 수입니다.
 - 문항 수는 학생 수업 시간 전체(1:1 개념 설명이 필요한 날은 ${CONCEPT_EXPLANATION_MINUTES}분을 뺀 시간) 동안 풀 수 있는 양으로 엔진이 계산합니다. needsConceptExplanation을 바꾸면 엔진이 풀이 시간을 다시 잡아 문항 수를 다시 계산하므로, 그 차이만을 이유로 nCore를 바꾸지 않습니다.
 - 시험 영역의 개념력만 보고, 다른 영역의 개념력은 판단에 쓰지 않습니다.
 - 선생님 교정 이력은 이 선생님이 이 학생에게 원하는 방향입니다. 같은 실수를 반복하지 않도록 반드시 반영합니다.
@@ -458,7 +455,7 @@ function buildUserPrompt(ctx: PrescriptionContext, engine: { decision: Decision;
     const c = (st: string) => qs.filter((q) => q.status === st).length;
     return `O ${c("CORRECT")} / X ${c("WRONG")} / T ${c("TIME_OUT")} / C ${c("CALC_ERROR")} (${qs.length}문항)`;
   };
-  const weightLines = (["wSpeed", "wCareless", "wStamina", "wStretch"] as const).map((k) => {
+  const weightLines = (["wSpeed", "wCareless", "wStamina"] as const).map((k) => {
     const c = snap.changes[k];
     return `- ${k}: ${s[k].toFixed(2)}${c ? ` (이번 시험 관측 ${c.observed === null ? "없음" : c.observed.toFixed(2)}, 변화 ${c.before.toFixed(2)}→${c.after.toFixed(2)}, sigma ${c.sigmaAfter.toFixed(2)})` : ""}`;
   });
@@ -485,15 +482,13 @@ ${weightLines.join("\n")}
 
 ## 이번 시험 (${ctx.assessment.targetNode.gradeLevel} ${ctx.assessment.targetNode.unitName}${ctx.sideTest ? ", 현 진도가 아닌 단원 시험" : ""})
 - 시험 시간 ${ctx.assessment.allocatedMinutes}분${ctx.assessment.actualMinutes ? `, 실제 ${ctx.assessment.actualMinutes}분` : ""}
-- 핵심 가중 성취도: ${pct(ctx.score)} (역전파 보정 전 ${pct(snap.rawCoreWeightedScore)})
-- 버퍼 성취도: ${snap.bufferScore === null ? "없음" : pct(snap.bufferScore)}
+- 가중 성취도(시험 전체): ${pct(ctx.score)} (역전파 보정 전 ${pct(snap.rawCoreWeightedScore)})
 - 복습 구간: ${statusCount("REVIEW")}
 - 현 진도 구간: ${statusCount("CURRENT")}
-- 버퍼 구간: ${statusCount("BUFFER")}
 - 선생님이 체크한 결손 선수 단원: ${ctx.checkedNodes.map((n) => n.unitName).join(", ") || "없음"}
 
 ## 최근 시험 기록
-${ctx.recent.map((r) => `- ${r.gradedAt?.toISOString().slice(0, 10) ?? "?"} ${r.targetNode.unitName}: 핵심 ${r.coreWeightedScore === null ? "?" : pct(r.coreWeightedScore)}`).join("\n") || "- 없음"}
+${ctx.recent.map((r) => `- ${r.gradedAt?.toISOString().slice(0, 10) ?? "?"} ${r.targetNode.unitName}: 성취도 ${r.coreWeightedScore === null ? "?" : pct(r.coreWeightedScore)}`).join("\n") || "- 없음"}
 
 ## 미해결 약점 대기열
 ${ctx.weakness.map((w) => `- [${w.priority}] ${w.node.unitName} (${w.reason ?? ""})`).join("\n") || "- 없음"}
@@ -507,7 +502,7 @@ ${ctx.adjustments.map((w) => `- ${w.createdAt.toISOString().slice(0, 10)} ${w.ke
 ## 수식 엔진 기본 처방
 - 판정: ${engine.decision} (${DECISION_LABEL[engine.decision]}) — ${engine.reason}
 - 허용 판정: ${allowedDecisions(ctx).join(", ")}
-- 다음 시험 핵심 문항 수 nCore: ${engine.nCore} (복습 ${engine.plan.nReview} + 현 진도 ${engine.plan.nCurrent}, 버퍼 5 별도, 풀이 ${engine.plan.minutes}분 = 수업 ${s.classMinutes}분${engine.plan.minutes < s.classMinutes ? ` − 개념 설명 ${CONCEPT_EXPLANATION_MINUTES}분` : ""}, 문항당 예상 ${Math.round(engine.plan.tExpected)}초)
+- 다음 시험 문항 수 nCore: ${engine.nCore} (복습 ${engine.plan.nReview} + 현 진도 ${engine.plan.nCurrent}, 풀이 ${engine.plan.minutes}분 = 수업 ${s.classMinutes}분${engine.plan.minutes < s.classMinutes ? ` − 개념 설명 ${CONCEPT_EXPLANATION_MINUTES}분` : ""}, 문항당 예상 ${Math.round(engine.plan.tExpected)}초)
 
 위 정보를 바탕으로 처방 JSON을 작성하세요.`;
 }

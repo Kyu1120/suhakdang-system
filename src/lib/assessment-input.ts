@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { DomainSchema, MINUTES_INPUT_MAX, N_BUFFER, N_CORE_INPUT_MAX, N_CORE_MIN, QuestionStatusSchema, type Difficulty, type Section } from "./domain";
+import { DomainSchema, MINUTES_INPUT_MAX, N_CORE_INPUT_MAX, N_CORE_MIN, QuestionStatusSchema, type Difficulty, type Section } from "./domain";
 import type { EvaluateResult } from "./engine/evaluate";
 
-const count = z.coerce.number().int("정수로 입력하세요.").min(0, "0 이상이어야 합니다.").max(30, "30 이하여야 합니다.");
+const count = z.coerce.number().int("정수로 입력하세요.").min(0, "0 이상이어야 합니다.").max(N_CORE_INPUT_MAX, `${N_CORE_INPUT_MAX} 이하여야 합니다.`);
 
 export const DifficultyMixSchema = z.object({ low: count, mid: count, high: count });
 export type DifficultyMix = z.infer<typeof DifficultyMixSchema>;
@@ -21,7 +21,7 @@ export const AssessmentCreateSchema = z
     const nCore = nCurrent + v.review.reduce((s, r) => s + mixTotal(r), 0);
     if (nCurrent < 1) ctx.addIssue({ code: "custom", path: ["current"], message: "현 진도 문항이 1개 이상 필요합니다." });
     if (nCore < N_CORE_MIN || nCore > N_CORE_INPUT_MAX)
-      ctx.addIssue({ code: "custom", path: ["current"], message: `핵심 문항 수(복습+현 진도)는 ${N_CORE_MIN}~${N_CORE_INPUT_MAX}문항이어야 합니다. (지금 ${nCore})` });
+      ctx.addIssue({ code: "custom", path: ["current"], message: `문항 수(복습+현 진도)는 ${N_CORE_MIN}~${N_CORE_INPUT_MAX}문항이어야 합니다. (지금 ${nCore})` });
     v.review.forEach((r, i) => {
       if (mixTotal(r) < 1) ctx.addIssue({ code: "custom", path: ["review", i], message: "복습 단원마다 1문항 이상 넣거나 줄을 삭제하세요." });
     });
@@ -35,7 +35,7 @@ export function mixTotal(m: DifficultyMix) {
 
 export type PlannedQuestion = { questionNum: number; section: Section; nodeId: string; difficulty: Difficulty };
 
-/** 문항 배치: 복습 구간(단원 순, 하→중→상) → 현 진도 구간(하→중→상) → 버퍼(현 진도 단원 상 5문항) */
+/** 문항 배치: 복습 구간(단원 순, 하→중→상) → 현 진도 구간(하→중→상). 버퍼 없음 (2026-12-15 결정) */
 export function buildQuestions(input: Pick<AssessmentCreateInput, "review" | "current">, targetNodeId: string): PlannedQuestion[] {
   const out: PlannedQuestion[] = [];
   const push = (section: Section, nodeId: string, m: DifficultyMix) => {
@@ -45,7 +45,6 @@ export function buildQuestions(input: Pick<AssessmentCreateInput, "review" | "cu
   };
   for (const r of input.review) push("REVIEW", r.nodeId, r);
   push("CURRENT", targetNodeId, input.current);
-  push("BUFFER", targetNodeId, { low: 0, mid: 0, high: N_BUFFER });
   return out;
 }
 
@@ -68,7 +67,6 @@ export type WeightSnapshot = {
   version: 1;
   coreWeightedScore: number;
   rawCoreWeightedScore: number;
-  bufferScore: number | null;
   coreScoreByDomain: EvaluateResult["coreScoreByDomain"];
   changes: EvaluateResult["changes"];
   masteryChanges: (EvaluateResult["masteryChanges"][number] & { unitName: string; gradeLevel: string })[];

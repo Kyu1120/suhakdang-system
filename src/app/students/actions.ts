@@ -9,7 +9,7 @@ import { ClassMinutesSchema, StudentCreateSchema, bounded, studentFormDataToObje
 
 // 이 앱은 선생님 1인이 로컬에서 쓰는 도구라 인증이 없다. 외부에 배포할 때는 여기서 권한 검사를 추가해야 한다.
 
-/** 신규 학생 등록 (Cold Start: 9대 가중치 + sigma 초기값 + 영역별 시작 진도) */
+/** 신규 학생 등록 (Cold Start: 8대 가중치 + sigma 초기값 + 영역별 시작 진도) */
 export async function createStudent(_prev: StudentFormState, formData: FormData): Promise<StudentFormState> {
   const parsed = StudentCreateSchema.safeParse(studentFormDataToObject(formData));
   if (!parsed.success) {
