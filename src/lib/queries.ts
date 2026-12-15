@@ -144,9 +144,18 @@ export async function getAssessmentSetup(studentId: string) {
         orderBy: [{ priority: "asc" }, { queuedAt: "asc" }, { createdAt: "asc" }],
         select: { nodeId: true, priority: true, node: { select: { domain: true, orderIndex: true } } },
       },
-      nodeMasteries: { select: { nodeId: true, masteryScore: true, lastTestedAt: true, node: { select: { domain: true, orderIndex: true } } } },
     },
   });
+}
+
+/** 오답지 복습용: 그 영역에서 가장 최근에 채점한 시험의 문항 (2026-12-15 결정: 같은 영역 시험만, §3.1) */
+export async function getLatestGradedQuestions(studentId: string, domain: string) {
+  const a = await prisma.assessment.findFirst({
+    where: { studentId, domain, status: { not: "PRESCRIBED" } },
+    orderBy: { gradedAt: "desc" },
+    select: { questions: { select: { questionNum: true, nodeId: true, difficulty: true, status: true } } },
+  });
+  return a?.questions ?? [];
 }
 
 /** 채점 화면: 시험 + 문항 + 현 진도 단원의 선수 단원(결손 체크박스) */

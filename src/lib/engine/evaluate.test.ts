@@ -314,3 +314,29 @@ describe("evaluateAssessment — 검증관 지적 보강 테스트", () => {
     expect(r.weaknessNodeIds).toEqual(["P1"]);
   });
 });
+
+describe("난이도 5단계 배점 (2026-12-15 결정: 하 1.0 / 중하 1.25 / 중 1.5 / 상 2.2 / 최상 3.0)", () => {
+  it("5문항 중 중하·최상 정답, 나머지 X → (1.25 + 3.0) / (1.0 + 1.25 + 1.5 + 2.2 + 3.0) = 4.25 / 8.95 = 0.474860", () => {
+    const qs: GradedQuestion[] = [
+      q(1, "CURRENT", "A", "LOW", "WRONG"),
+      q(2, "CURRENT", "A", "MID_LOW", "CORRECT"),
+      q(3, "CURRENT", "A", "MID", "WRONG"),
+      q(4, "CURRENT", "A", "HIGH", "WRONG"),
+      q(5, "CURRENT", "A", "TOP", "CORRECT"),
+    ];
+    expect(weightedScore(qs)).toBeCloseTo(4.25 / 8.95, 9);
+  });
+  it("역전파 보정: 현 진도 최상 X는 3.0 × 0.7 = 2.1을 돌려받는다 → 중하 정답 1.25 + 2.1 = 3.35 / 4.25", () => {
+    const qs: GradedQuestion[] = [q(1, "CURRENT", "A", "MID_LOW", "CORRECT"), q(2, "CURRENT", "A", "TOP", "WRONG")];
+    expect(weightedScore(qs, true)).toBeCloseTo(3.35 / 4.25, 9);
+  });
+  it("복습 구간 최상 X는 역전파 보정을 받지 않고, 현 진도 중하 T·최상 C도 0점 → 1.0 / (3.0 + 1.25 + 3.0 + 1.0)", () => {
+    const qs: GradedQuestion[] = [
+      q(1, "REVIEW", "A", "TOP", "WRONG"),
+      q(2, "CURRENT", "A", "MID_LOW", "TIME_OUT"),
+      q(3, "CURRENT", "A", "TOP", "CALC_ERROR"),
+      q(4, "CURRENT", "A", "LOW", "CORRECT"),
+    ];
+    expect(weightedScore(qs, true)).toBeCloseTo(1 / 8.25, 9);
+  });
+});

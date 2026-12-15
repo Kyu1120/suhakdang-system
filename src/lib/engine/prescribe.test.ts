@@ -1,15 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
-  allocateReview,
   computeNCore,
   decideProgress,
   difficultyRatio,
   distributeMix,
-  forgettingOrder,
+  emptyMix,
+  highReviewUnits,
+  mathflatButton,
   planTest,
-  splitCore,
   transition,
-  reviewSources,
   weakestPrerequisite,
   weaknessOutcome,
   solvingMinutes,
@@ -17,171 +16,296 @@ import {
   applyPendingWeakness,
   queueSignature,
   requeueTimes,
+  type PreviousQuestion,
 } from "./prescribe";
 
 // 기대값은 모두 CLAUDE.md §3.3·§3.7 공식을 손으로 계산한 값이다.
+// 난이도 5단계 표준 시간: 하 60 / 중하 90 / 중 120 / 상 210 / 최상 300초 (2026-12-15 결정)
+// 버튼 '중' 비율 10/30/40/20/0 → 문항당 0.1·60 + 0.3·90 + 0.4·120 + 0.2·210 = 123초
+// 버튼 '상' 비율 0/0/40/40/20 → 0.4·120 + 0.4·210 + 0.2·300 = 192초, '최상' 50/50 → 255초, '중하' 30/40/30 → 90초, '하' → 60초
 
-describe("difficultyRatio (P 값)", () => {
-  it("개념력 구간 경계: 0.39 → 3:5:1, 0.4 → 2:5:2, 0.7 → 2:5:2, 0.71 → 1:5:3", () => {
-    expect(difficultyRatio(0.39)).toEqual({ low: 3, mid: 5, high: 1 });
-    expect(difficultyRatio(0.4)).toEqual({ low: 2, mid: 5, high: 2 });
-    expect(difficultyRatio(0.7)).toEqual({ low: 2, mid: 5, high: 2 });
-    expect(difficultyRatio(0.71)).toEqual({ low: 1, mid: 5, high: 3 });
+const base30 = { minutes: 30, kUnit: 1, wSpeed: 0.5, wConcept: 0.5, wStamina: 0.5 };
+const pq = (questionNum: number, nodeId: string, difficulty: PreviousQuestion["difficulty"], status: PreviousQuestion["status"]): PreviousQuestion => ({
+  questionNum,
+  nodeId,
+  difficulty,
+  status,
+});
+const mix = (LOW: number, MID_LOW: number, MID: number, HIGH: number, TOP: number) => ({ LOW, MID_LOW, MID, HIGH, TOP });
+
+describe("mathflatButton (개념력 → 매쓰플랫 난이도 버튼, 2026-12-15 결정)", () => {
+  it("경계: 0.2499 하 / 0.25 중하 / 0.3999 중하 / 0.4 중 / 0.7 중 / 0.7001 상 / 0.85 상 / 0.8501 최상", () => {
+    expect([0.2499, 0.25, 0.3999, 0.4, 0.7, 0.7001, 0.85, 0.8501].map(mathflatButton)).toEqual([
+      "LOW",
+      "MID_LOW",
+      "MID_LOW",
+      "MID",
+      "MID",
+      "HIGH",
+      "HIGH",
+      "TOP",
+    ]);
+  });
+  it("부동소수: 0.1+0.3(=0.4000000000000001) → 중, 0.7+0.15(=0.8499999999999999) → 상, 0.7000000000000001 → 중", () => {
+    expect(mathflatButton(0.1 + 0.3)).toBe("MID");
+    expect(mathflatButton(0.7 + 0.15)).toBe("HIGH");
+    expect(mathflatButton(0.7000000000000001)).toBe("MID");
+  });
+  it("비율은 매쓰플랫 기본값: 중 → 10/30/40/20/0, 최상 → 0/0/0/50/50", () => {
+    expect(difficultyRatio(0.5)).toEqual(mix(10, 30, 40, 20, 0));
+    expect(difficultyRatio(0.9)).toEqual(mix(0, 0, 0, 50, 50));
   });
 });
 
-describe("computeNCore (§3.3)", () => {
-  it("기본 학생: 30분, k 1.0, 속도·개념 0.5, 지구력 0.5", () => {
-    // S = 0.5, t = (60·2 + 120·5 + 210·2)/9 / 0.5 = 126.667/0.5 = 253.333초
-    // 1800/253.333 = 7.1053 × 0.85 = 6.0395 → 6
-    const r = computeNCore({ minutes: 30, kUnit: 1, wSpeed: 0.5, wConcept: 0.5, wStamina: 0.5 });
-    expect(r.sEffective).toBeCloseTo(0.5, 10);
-    expect(r.tExpected).toBeCloseTo(1140 / 9 / 0.5, 9);
-    expect(r.raw).toBeCloseTo((1800 / (1140 / 9 / 0.5)) * 0.85, 9);
+describe("computeNCore (§3.3, 난이도 5단계)", () => {
+  it("기본 학생 30분: 버튼 중, S 0.5, t = 123/0.5 = 246초, 1800/246 × 0.85 = 6.22 → 6", () => {
+    const r = computeNCore(base30);
+    expect(r.button).toBe("MID");
+    expect(r.tExpected).toBeCloseTo(246, 9);
+    expect(r.raw).toBeCloseTo((1800 / 246) * 0.85, 9);
     expect(r.nCore).toBe(6);
   });
-
-  it("상위 학생: 40분, k 1.2, 속도 0.9, 개념 0.8(1:5:3), 지구력 0.8 → 11", () => {
-    // S = 0.54 + 0.32 = 0.86, t = 1.2 × 1290/9 / 0.86 = 172/0.86 = 200초
-    // 2400/200 = 12 × 0.94 = 11.28 → 11
-    const r = computeNCore({ minutes: 40, kUnit: 1.2, wSpeed: 0.9, wConcept: 0.8, wStamina: 0.8 });
-    expect(r.tExpected).toBeCloseTo(200, 9);
-    expect(r.raw).toBeCloseTo(11.28, 9);
-    expect(r.nCore).toBe(11);
+  it("기본 학생 180분: 10800/246 = 43.90 × 0.85 = 37.32 → 37", () => {
+    const r = computeNCore({ ...base30, minutes: 180 });
+    expect(r.raw).toBeCloseTo(37.317, 3);
+    expect(r.nCore).toBe(37);
   });
-
-  it("하한 5문항 클램핑: 10분, k 1.3, 속도·개념 0.1 → raw 0.31 → 5", () => {
-    // S = 0.1, t = 1.3 × 990/9 / 0.1 = 1430초, 600/1430 × 0.73 = 0.306
+  it("개념 설명 날 150분: 9000/246 = 36.59 × 0.85 = 31.10 → 31", () => {
+    const r = computeNCore({ ...base30, minutes: solvingMinutes(180, true) });
+    expect(r.raw).toBeCloseTo(31.098, 3);
+    expect(r.nCore).toBe(31);
+  });
+  it("상위 학생 180분: k 1.2, 속도 0.9, 개념 0.8(버튼 상), 지구력 0.8 → S 0.86, t = 230.4/0.86 = 267.9초, 40.3125 × 0.94 = 37.89 → 38", () => {
+    const r = computeNCore({ minutes: 180, kUnit: 1.2, wSpeed: 0.9, wConcept: 0.8, wStamina: 0.8 });
+    expect(r.button).toBe("HIGH");
+    expect(r.tExpected).toBeCloseTo(230.4 / 0.86, 9);
+    expect(r.raw).toBeCloseTo(37.89375, 9);
+    expect(r.nCore).toBe(38);
+  });
+  it("상위 학생 40분: 2400 × 0.86/230.4 = 8.958 × 0.94 = 8.42 → 8", () => {
+    expect(computeNCore({ minutes: 40, kUnit: 1.2, wSpeed: 0.9, wConcept: 0.8, wStamina: 0.8 }).nCore).toBe(8);
+  });
+  it("하한 5: 10분, k 1.3, 속도·개념 0.1(버튼 하) → t = 78/0.1 = 780초, 600/780 × 0.73 = 0.56 → 5", () => {
     const r = computeNCore({ minutes: 10, kUnit: 1.3, wSpeed: 0.1, wConcept: 0.1, wStamina: 0.1 });
-    expect(r.tExpected).toBeCloseTo(1430, 9);
-    expect(r.raw).toBeCloseTo((600 / 1430) * 0.73, 9);
+    expect(r.button).toBe("LOW");
+    expect(r.tExpected).toBeCloseTo(780, 9);
     expect(r.nCore).toBe(5);
   });
-
-  it("상한 없음: 120분, k 0.9, 모든 가중치 1.0 → raw 55.8 → 56 (예전 30 클램핑 제거)", () => {
-    // S = 1, t = 0.9 × 1290/9 = 129초, 7200/129 × 1 = 55.81
+  it("상한 없음·최상: 120분, k 0.9, 모든 가중치 1.0 → t = 0.9 × 255 = 229.5초, 7200/229.5 = 31.37 → 31", () => {
     const r = computeNCore({ minutes: 120, kUnit: 0.9, wSpeed: 1, wConcept: 1, wStamina: 1 });
-    expect(r.tExpected).toBeCloseTo(129, 9);
-    expect(r.raw).toBeCloseTo(55.814, 3);
-    expect(r.nCore).toBe(56);
+    expect(r.button).toBe("TOP");
+    expect(r.tExpected).toBeCloseTo(229.5, 9);
+    expect(r.nCore).toBe(31);
+  });
+  it("raw 정확히 7.5 → 8 (부동소수 내림 방지): 30분, k 0.8, 속도·개념 0.2(버튼 하), 지구력 1 → S 0.2, t = 48/0.2 = 240초, 1800/240 = 7.5", () => {
+    const r = computeNCore({ minutes: 30, kUnit: 0.8, wSpeed: 0.2, wConcept: 0.2, wStamina: 1 });
+    expect(r.raw).toBeCloseTo(7.5, 9);
+    expect(r.nCore).toBe(8);
+  });
+  it("raw 7.5 → 8: 15분, k 0.56, 속도 0.5, 개념 0.3(버튼 중하), 지구력 1 → S 0.42, t = 50.4/0.42 = 120초, 900/120 = 7.5", () => {
+    const r = computeNCore({ minutes: 15, kUnit: 0.56, wSpeed: 0.5, wConcept: 0.3, wStamina: 1 });
+    expect(r.button).toBe("MID_LOW");
+    expect(r.nCore).toBe(8);
   });
 });
 
-describe("splitCore (복습 비율)", () => {
-  it("약점 없음 → 20%: N_core 6 → 복습 round(1.2)=1, 현 진도 5", () => {
-    expect(splitCore(6, { any: false, high: false })).toEqual({ nReview: 1, nCurrent: 5 });
+describe("solvingMinutes·clampCore", () => {
+  it("solvingMinutes: 180 → 180, 개념 설명 → 150, (20, 개념) → 최소 5, (35, 개념) → 5, (36, 개념) → 6", () => {
+    expect(solvingMinutes(180, false)).toBe(180);
+    expect(solvingMinutes(180, true)).toBe(150);
+    expect(solvingMinutes(20, true)).toBe(5);
+    expect(solvingMinutes(35, true)).toBe(5);
+    expect(solvingMinutes(36, true)).toBe(6);
   });
-  it("약점(NORMAL)만 있음 → 30%: N_core 10 → 복습 3", () => {
-    expect(splitCore(10, { any: true, high: false })).toEqual({ nReview: 3, nCurrent: 7 });
-  });
-  it("HIGH 약점 → 최소 3: N_core 6 → round(1.8)=2 → 3, 현 진도 3", () => {
-    expect(splitCore(6, { any: true, high: true })).toEqual({ nReview: 3, nCurrent: 3 });
-  });
-  it("현 진도 최소 3 보장: N_core 5, HIGH → 3을 원해도 2", () => {
-    expect(splitCore(5, { any: true, high: true })).toEqual({ nReview: 2, nCurrent: 3 });
+  it("clampCore: 200 → 200, 4.5 → 5, 4.4 → 5, 31.5 → 32", () => {
+    expect([200, 4.5, 4.4, 31.5].map(clampCore)).toEqual([200, 5, 5, 32]);
   });
 });
 
-describe("distributeMix (현 진도 하·중·상)", () => {
-  it("5문항 2:5:2 → 하 round(1.11)=1, 상 1, 중 3", () => {
-    expect(distributeMix(5, { low: 2, mid: 5, high: 2 })).toEqual({ low: 1, mid: 3, high: 1 });
+describe("distributeMix (최대 나머지 방식, 동점은 쉬운 난이도부터)", () => {
+  it("6문항·중 버튼: 0.6/1.8/2.4/1.2/0 → 내림 0·1·2·1·0, 남은 2를 소수부 큰 중하(.8)·하(.6)에 → 1·2·2·1·0", () => {
+    expect(distributeMix(6, mix(10, 30, 40, 20, 0))).toEqual(mix(1, 2, 2, 1, 0));
   });
-  it("9문항 1:5:3 → 하 1, 상 3, 중 5", () => {
-    expect(distributeMix(9, { low: 1, mid: 5, high: 3 })).toEqual({ low: 1, mid: 5, high: 3 });
+  it("25문항·중 버튼: 2.5/7.5/10/5/0 → 남은 1은 동점 .5 중 쉬운 하에 → 3·7·10·5·0", () => {
+    expect(distributeMix(25, mix(10, 30, 40, 20, 0))).toEqual(mix(3, 7, 10, 5, 0));
   });
-  it("1문항 → 중 1", () => {
-    expect(distributeMix(1, { low: 2, mid: 5, high: 2 })).toEqual({ low: 0, mid: 1, high: 0 });
+  it("7문항·상 버튼: 0/0/2.8/2.8/1.4 → 중·상에 1씩 → 0·0·3·3·1", () => {
+    expect(distributeMix(7, mix(0, 0, 40, 40, 20))).toEqual(mix(0, 0, 3, 3, 1));
   });
-});
-
-describe("allocateReview (복습 단원 배정)", () => {
-  it("5문항: HIGH 단원 3, 나머지 2는 NORMAL·망각 단원에 1씩 (최대 3단원)", () => {
-    const r = allocateReview(5, [
-      { nodeId: "H1", priority: "HIGH" },
-      { nodeId: "N1", priority: "NORMAL" },
-      { nodeId: "F1", priority: "FORGET" },
-      { nodeId: "F2", priority: "FORGET" },
-    ]);
-    expect(r.rows.map((x) => [x.nodeId, x.mid])).toEqual([
-      ["H1", 3],
-      ["N1", 1],
-      ["F1", 1],
-    ]);
-    expect(r.rows.every((x) => x.low === 0 && x.high === 0)).toBe(true);
-    expect(r.leftover).toBe(0);
-  });
-  it("HIGH 단원만 있고 4문항 → HIGH는 3을 넘지 않고 남은 1은 leftover(현 진도로)", () => {
-    const r = allocateReview(4, [{ nodeId: "H1", priority: "HIGH" }]);
-    expect(r.rows.map((x) => [x.nodeId, x.mid])).toEqual([["H1", 3]]);
-    expect(r.leftover).toBe(1);
-  });
-  it("HIGH 1개 + 직전 단원(망각), 4문항 → HIGH 3, 직전 단원 1", () => {
-    const r = allocateReview(4, [
-      { nodeId: "H1", priority: "HIGH" },
-      { nodeId: "P", priority: "FORGET" },
-    ]);
-    expect(r.rows.map((x) => [x.nodeId, x.mid])).toEqual([
-      ["H1", 3],
-      ["P", 1],
-    ]);
-    expect(r.leftover).toBe(0);
-  });
-  it("3단원 상한: HIGH 1 + NORMAL 3, 복습 6 → H 3, 남은 3을 N1·N2에 순환 → N1 2, N2 1 (N3 제외)", () => {
-    const r = allocateReview(6, [
-      { nodeId: "H", priority: "HIGH" },
-      { nodeId: "N1", priority: "NORMAL" },
-      { nodeId: "N2", priority: "NORMAL" },
-      { nodeId: "N3", priority: "NORMAL" },
-    ]);
-    expect(r.rows.map((x) => [x.nodeId, x.mid])).toEqual([
-      ["H", 3],
-      ["N1", 2],
-      ["N2", 1],
-    ]);
-  });
-  it("후보가 없으면 전부 leftover", () => {
-    expect(allocateReview(3, [])).toEqual({ rows: [], leftover: 3 });
-  });
-  it("같은 단원이 HIGH·망각으로 중복되면 한 번만", () => {
-    const r = allocateReview(2, [
-      { nodeId: "A", priority: "HIGH" },
-      { nodeId: "A", priority: "FORGET" },
-    ]);
-    expect(r.rows).toEqual([{ nodeId: "A", priority: "HIGH", low: 0, mid: 2, high: 0 }]);
+  it("3문항·최상 버튼: 1.5/1.5 → 동점이면 상 → 상 2·최상 1 / 0문항 → 전부 0", () => {
+    expect(distributeMix(3, mix(0, 0, 0, 50, 50))).toEqual(mix(0, 0, 0, 2, 1));
+    expect(distributeMix(0, mix(10, 30, 40, 20, 0))).toEqual(emptyMix());
   });
 });
 
-describe("planTest (복습 + 현 진도 구성)", () => {
-  it("기본 학생 + 복습 후보 없음 → N_core 6 전부 현 진도(하1·중4·상1), 버퍼 없음", () => {
-    const p = planTest({ minutes: 30, kUnit: 1, wSpeed: 0.5, wConcept: 0.5, wStamina: 0.5, candidates: [], weakness: { any: false, high: false } });
+describe("highReviewUnits (결손 선수 단원 보강, 2026-12-15 결정)", () => {
+  const testNode = { id: "T", domain: "ALGEBRA", orderIndex: 10 };
+  it("같은 영역·앞 단원의 HIGH만 대기열 순서로: NORMAL·다른 영역·뒤 단원·시험 단원 자신·시드 밖(orderIndex ≤ 0) 제외, 중복 제거", () => {
+    expect(
+      highReviewUnits({
+        testNode,
+        weakness: [
+          { nodeId: "N", priority: "NORMAL", domain: "ALGEBRA", orderIndex: 3 },
+          { nodeId: "H2", priority: "HIGH", domain: "ALGEBRA", orderIndex: 5 },
+          { nodeId: "G", priority: "HIGH", domain: "GEOMETRY", orderIndex: 2 },
+          { nodeId: "L", priority: "HIGH", domain: "ALGEBRA", orderIndex: 12 },
+          { nodeId: "T", priority: "HIGH", domain: "ALGEBRA", orderIndex: 10 },
+          { nodeId: "X", priority: "HIGH", domain: "ALGEBRA", orderIndex: -3 },
+          { nodeId: "H1", priority: "HIGH", domain: "ALGEBRA", orderIndex: 2 },
+          { nodeId: "H2", priority: "HIGH", domain: "ALGEBRA", orderIndex: 5 },
+        ],
+      }),
+    ).toEqual(["H2", "H1"]);
+  });
+});
+
+describe("planTest (보강 + 오답지 + 현 진도, 2026-12-15 결정)", () => {
+  it("N_core 6(복습 칸 3): 오답 X 2·5·6번 모두 → 문항마다 한 줄(R 중 [2], T 상 [5], T 중 [6]), 현 진도 3 → 중 버튼 0.3/0.9/1.2/0.6 → 0·1·1·1·0, T·C는 숙제", () => {
+    const previous = [
+      pq(1, "R", "MID", "CORRECT"),
+      pq(2, "R", "MID", "WRONG"),
+      pq(3, "T", "LOW", "TIME_OUT"),
+      pq(4, "T", "MID_LOW", "CALC_ERROR"),
+      pq(5, "T", "HIGH", "WRONG"),
+      pq(6, "T", "MID", "WRONG"),
+    ];
+    const p = planTest({ ...base30, highUnits: [], previous });
     expect(p.nCore).toBe(6);
-    expect(p.nReview).toBe(0);
-    expect(p.nCurrent).toBe(6);
-    // 하 round(6·2/9)=round(1.33)=1, 상 1, 중 4
-    expect(p.current).toEqual({ low: 1, mid: 4, high: 1 });
-    expect(p).not.toHaveProperty("nTotal");
-    expect(p).not.toHaveProperty("buffer");
+    expect(p.review).toEqual([
+      { source: "WRONG", nodeId: "R", mix: mix(0, 0, 1, 0, 0), questionNums: [2] },
+      { source: "WRONG", nodeId: "T", mix: mix(0, 0, 0, 1, 0), questionNums: [5] },
+      { source: "WRONG", nodeId: "T", mix: mix(0, 0, 1, 0, 0), questionNums: [6] },
+    ]);
+    expect([p.nReview, p.nCurrent]).toEqual([3, 3]);
+    expect(p.current).toEqual(mix(0, 1, 1, 1, 0));
+    expect(p.homework).toEqual({ timeOut: [3], calcError: [4], overflowWrong: [] });
   });
-  it("N_core 조정값(12)과 HIGH 약점 → 복습 round(3.6)=4 (HIGH 3 + 망각 1), 현 진도 8", () => {
-    const p = planTest({
-      minutes: 30, kUnit: 1, wSpeed: 0.5, wConcept: 0.5, wStamina: 0.5,
-      candidates: [{ nodeId: "H", priority: "HIGH" }, { nodeId: "F", priority: "FORGET" }],
-      weakness: { any: true, high: true },
-      nCoreOverride: 12,
-    });
-    expect(p.nReview).toBe(4);
-    expect(p.review.map((x) => [x.nodeId, x.mid])).toEqual([["H", 3], ["F", 1]]);
-    // 8문항 2:5:2 → 하 round(1.78)=2, 상 2, 중 4
-    expect(p.current).toEqual({ low: 2, mid: 4, high: 2 });
+  it("기본 학생 180분(N_core 37): HIGH H 3 + 오답 4개를 번호 순(3 A중, 7 A중하, 9 B상, 12 B최상) → 복습 7, 현 진도 30 → 3·9·12·6·0", () => {
+    const previous = [pq(12, "B", "TOP", "WRONG"), pq(3, "A", "MID", "WRONG"), pq(9, "B", "HIGH", "WRONG"), pq(7, "A", "MID_LOW", "WRONG"), pq(1, "A", "LOW", "CORRECT")];
+    const p = planTest({ ...base30, minutes: 180, highUnits: ["H"], previous });
+    expect(p.nCore).toBe(37);
+    expect(p.review).toEqual([
+      { source: "HIGH", nodeId: "H", mix: mix(0, 0, 3, 0, 0), questionNums: [] },
+      { source: "WRONG", nodeId: "A", mix: mix(0, 0, 1, 0, 0), questionNums: [3] },
+      { source: "WRONG", nodeId: "A", mix: mix(0, 1, 0, 0, 0), questionNums: [7] },
+      { source: "WRONG", nodeId: "B", mix: mix(0, 0, 0, 1, 0), questionNums: [9] },
+      { source: "WRONG", nodeId: "B", mix: mix(0, 0, 0, 0, 1), questionNums: [12] },
+    ]);
+    expect([p.nReview, p.nCurrent]).toEqual([7, 30]);
+    expect(p.current).toEqual(mix(3, 9, 12, 6, 0));
+  });
+  it("HIGH 4개·N_core 12(복습 칸 9): H1·H2·H3 각 3 (3단원 상한으로 H4 제외), 칸이 없어 오답 2개는 숙제로", () => {
+    const p = planTest({ ...base30, highUnits: ["H1", "H2", "H3", "H4"], previous: [pq(2, "A", "MID", "WRONG"), pq(5, "A", "MID", "WRONG")], nCoreOverride: 12 });
+    expect(p.review.map((r) => [r.source, r.nodeId, r.mix.MID])).toEqual([
+      ["HIGH", "H1", 3],
+      ["HIGH", "H2", 3],
+      ["HIGH", "H3", 3],
+    ]);
+    expect([p.nReview, p.nCurrent]).toEqual([9, 3]);
+    expect(p.homework.overflowWrong).toEqual([2, 5]);
+  });
+  it("N_core 5(복습 칸 2): HIGH 단원은 2문항만, 오답은 전부 숙제", () => {
+    const p = planTest({ ...base30, highUnits: ["H1", "H2"], previous: [pq(1, "A", "LOW", "WRONG")], nCoreOverride: 5 });
+    expect(p.review).toEqual([{ source: "HIGH", nodeId: "H1", mix: mix(0, 0, 2, 0, 0), questionNums: [] }]);
+    expect(p.nCurrent).toBe(3);
+    expect(p.homework.overflowWrong).toEqual([1]);
+  });
+  it("오답이 칸보다 많으면 번호가 앞선 것부터: N_core 5(칸 2), X 8·2·5번 → 2·5번, 8번은 숙제", () => {
+    const p = planTest({ ...base30, highUnits: [], previous: [pq(8, "A", "MID", "WRONG"), pq(2, "A", "MID", "WRONG"), pq(5, "B", "MID", "WRONG")], nCoreOverride: 5 });
+    expect(p.review.map((r) => [r.nodeId, r.questionNums])).toEqual([
+      ["A", [2]],
+      ["B", [5]],
+    ]);
+    expect(p.homework.overflowWrong).toEqual([8]);
+  });
+  it("지난 시험이 없으면(첫 시험·직접 만든 시험) 복습 0, 전부 현 진도", () => {
+    const p = planTest({ ...base30, highUnits: [], previous: [] });
+    expect([p.nReview, p.nCurrent]).toEqual([0, 6]);
+    expect(p.current).toEqual(mix(1, 2, 2, 1, 0));
+    expect(p.homework).toEqual({ timeOut: [], calcError: [], overflowWrong: [] });
   });
 });
 
-describe("forgettingOrder (망각곡선)", () => {
-  it("경과일 × (1 − 숙련도): 10일·0.8 → 2, 4일·0.2 → 3.2 → 뒤의 것이 먼저", () => {
-    const now = new Date("2026-12-15T00:00:00Z");
-    const a = { id: "a", mastery: 0.8, lastTestedAt: new Date("2026-12-05T00:00:00Z") };
-    const b = { id: "b", mastery: 0.2, lastTestedAt: new Date("2026-12-11T00:00:00Z") };
-    expect(forgettingOrder([a, b], now).map((x) => x.id)).toEqual(["b", "a"]);
+describe("검증관 지적 보강 (5단계·오답지)", () => {
+  it("nCoreOverride 3 → 5로 올림, 복습 칸 2: HIGH H 2문항, 현 진도 3", () => {
+    const p = planTest({ ...base30, highUnits: ["H"], previous: [], nCoreOverride: 3 });
+    expect([p.nCore, p.nReview, p.nCurrent]).toEqual([5, 2, 3]);
+    expect(p.review).toEqual([{ source: "HIGH", nodeId: "H", mix: mix(0, 0, 2, 0, 0), questionNums: [] }]);
+  });
+  it("N_core 7(칸 4): HIGH 3 + 오답 X 2개 중 앞 번호 1개만, 뒤 번호는 숙제", () => {
+    const p = planTest({ ...base30, highUnits: ["H"], previous: [pq(6, "A", "LOW", "WRONG"), pq(3, "A", "TOP", "WRONG")], nCoreOverride: 7 });
+    expect(p.review.map((r) => [r.source, r.nodeId, r.questionNums])).toEqual([
+      ["HIGH", "H", []],
+      ["WRONG", "A", [3]],
+    ]);
+    expect(p.review[1].mix).toEqual(mix(0, 0, 0, 0, 1));
+    expect(p.homework.overflowWrong).toEqual([6]);
+    expect([p.nReview, p.nCurrent]).toEqual([4, 3]);
+  });
+  it("N_core 8(칸 5): HIGH 2단원 → 3 + 2 (둘째 단원 일부만)", () => {
+    const p = planTest({ ...base30, highUnits: ["H1", "H2"], previous: [], nCoreOverride: 8 });
+    expect(p.review.map((r) => [r.nodeId, r.mix.MID])).toEqual([
+      ["H1", 3],
+      ["H2", 2],
+    ]);
+  });
+  it("highUnits 중복(H1, H1, H2)은 한 번만: N_core 12 → H1 3, H2 3", () => {
+    const p = planTest({ ...base30, highUnits: ["H1", "H1", "H2"], previous: [], nCoreOverride: 12 });
+    expect(p.review.map((r) => [r.nodeId, r.mix.MID])).toEqual([
+      ["H1", 3],
+      ["H2", 3],
+    ]);
+  });
+  it("distributeMix 하 버튼 7문항 → 하 7, 중하 버튼 7문항 → 2.1/2.8/2.1 → 2·3·2·0·0", () => {
+    expect(distributeMix(7, mix(100, 0, 0, 0, 0))).toEqual(mix(7, 0, 0, 0, 0));
+    expect(distributeMix(7, mix(30, 40, 30, 0, 0))).toEqual(mix(2, 3, 2, 0, 0));
+  });
+  it("버튼 경계에서 문항 수가 뛴다: 180분, 속도 0.5, 지구력 0.5 / 개념 0.7(중, S 0.58, t 212.07초) → 43.28 → 43, 개념 0.7001(상, t 331.0초) → 27.73 → 28", () => {
+    const a = computeNCore({ ...base30, minutes: 180, wConcept: 0.7 });
+    const b = computeNCore({ ...base30, minutes: 180, wConcept: 0.7001 });
+    expect(a.tExpected).toBeCloseTo(123 / 0.58, 9);
+    expect(a.nCore).toBe(43);
+    expect(b.button).toBe("HIGH");
+    expect(b.tExpected).toBeCloseTo(192 / 0.58004, 9);
+    expect(b.nCore).toBe(28);
+  });
+});
+
+describe("오답지 세부 규칙 (2026-12-15 결정)", () => {
+  it("지난 시험 복습 구간 X도 넣되, 이번 HIGH 보강 단원(H)의 X는 빼서 숙제로: N_core 12(칸 9) → H 3 + A [2], [7] / H의 5번은 숙제", () => {
+    const previous = [pq(2, "A", "MID", "WRONG"), pq(5, "H", "MID", "WRONG"), pq(7, "A", "HIGH", "WRONG"), pq(8, "B", "MID", "TIME_OUT")];
+    const p = planTest({ ...base30, highUnits: ["H"], previous, nCoreOverride: 12 });
+    expect(p.review.map((r) => [r.source, r.nodeId, r.questionNums])).toEqual([
+      ["HIGH", "H", []],
+      ["WRONG", "A", [2]],
+      ["WRONG", "A", [7]],
+    ]);
+    expect(p.homework).toEqual({ timeOut: [8], calcError: [], overflowWrong: [5] });
+  });
+  it("HIGH 단원이 칸 부족으로 일부(2문항)만 들어가도 그 단원 X는 빼서 숙제로: N_core 5(칸 2)", () => {
+    const p = planTest({ ...base30, highUnits: ["H"], previous: [pq(3, "H", "MID", "WRONG")], nCoreOverride: 5 });
+    expect(p.review).toEqual([{ source: "HIGH", nodeId: "H", mix: mix(0, 0, 2, 0, 0), questionNums: [] }]);
+    expect(p.homework.overflowWrong).toEqual([3]);
+  });
+  it("HIGH 단원이 칸이 없어 이번에 빠지면(4번째 단원) 그 단원 X는 오답지에 들어간다", () => {
+    const p = planTest({ ...base30, highUnits: ["H1", "H2", "H3", "H4"], previous: [pq(4, "H4", "MID", "WRONG")], nCoreOverride: 13 });
+    expect(p.review.map((r) => [r.source, r.nodeId])).toEqual([
+      ["HIGH", "H1"],
+      ["HIGH", "H2"],
+      ["HIGH", "H3"],
+      ["WRONG", "H4"],
+    ]);
+    expect(p.homework.overflowWrong).toEqual([]);
+  });
+});
+
+describe("PRD F2 예시 (결손 체크 → 개념 설명 날 150분)", () => {
+  it("기본 학생 150분: N_core 31, 판별식 HIGH 3 + 오답 5 = 복습 8, 현 진도 23 → 중 버튼 2.3/6.9/9.2/4.6 → 2·7·9·5·0", () => {
+    const previous = [4, 9, 13, 18, 22].map((n, i) => pq(n, i < 2 ? "Q1" : "Q2", "MID", "WRONG"));
+    const p = planTest({ ...base30, minutes: solvingMinutes(180, true), highUnits: ["D"], previous });
+    expect(p.nCore).toBe(31);
+    expect([p.nReview, p.nCurrent]).toEqual([8, 23]);
+    expect(p.current).toEqual(mix(2, 7, 9, 5, 0));
   });
 });
 
@@ -248,37 +372,6 @@ describe("weakestPrerequisite", () => {
 });
 
 describe("검증관 지적 보강 테스트", () => {
-  it("raw가 정확히 7.5 → 8 (부동소수 7.4999… 내림 방지): 25분, k 0.8, 속도 0.5, 개념 0.35(3:5:1), 지구력 1", () => {
-    // S = 0.3 + 0.14 = 0.44, t = 0.8 × 990/9 / 0.44 = 200초, 1500/200 × 1.0 = 7.5
-    const r = computeNCore({ minutes: 25, kUnit: 0.8, wSpeed: 0.5, wConcept: 0.35, wStamina: 1 });
-    expect(r.raw).toBeCloseTo(7.5, 9);
-    expect(r.nCore).toBe(8);
-  });
-
-  it("15분, k 0.72, 속도 1.0, 개념 0.15, 지구력 1 → 7.5 → 8", () => {
-    // S = 0.6 + 0.06 = 0.66, t = 0.72 × 110 / 0.66 = 120초, 900/120 × 1.0 = 7.5
-    expect(computeNCore({ minutes: 15, kUnit: 0.72, wSpeed: 1, wConcept: 0.15, wStamina: 1 }).nCore).toBe(8);
-  });
-
-  it("복습 30% 반올림: N_core 15 → 4.5 → 5, N_core 25 → 7.5 → 8", () => {
-    expect(splitCore(15, { any: true, high: false })).toEqual({ nReview: 5, nCurrent: 10 });
-    expect(splitCore(25, { any: true, high: false })).toEqual({ nReview: 8, nCurrent: 17 });
-  });
-
-  it("3:5:1 배분: 7문항 → 하 round(2.33)=2, 상 round(0.78)=1, 중 4", () => {
-    expect(distributeMix(7, { low: 3, mid: 5, high: 1 })).toEqual({ low: 2, mid: 4, high: 1 });
-  });
-
-  it("HIGH 단원 2개, 복습 5 → 첫 단원 3, 둘째 단원 2", () => {
-    const r = allocateReview(5, [{ nodeId: "H1", priority: "HIGH" }, { nodeId: "H2", priority: "HIGH" }]);
-    expect(r.rows.map((x) => [x.nodeId, x.mid])).toEqual([["H1", 3], ["H2", 2]]);
-  });
-
-  it("같은 단원이 NORMAL 다음 HIGH로 들어와도 HIGH로 남고 맨 앞에 온다", () => {
-    const r = allocateReview(4, [{ nodeId: "A", priority: "NORMAL" }, { nodeId: "B", priority: "FORGET" }, { nodeId: "A", priority: "HIGH" }]);
-    expect(r.rows.map((x) => [x.nodeId, x.priority, x.mid])).toEqual([["A", "HIGH", 3], ["B", "FORGET", 1]]);
-  });
-
   it("체류 횟수가 한도를 넘어도(3 > 2) 0.60 이상이면 조건부 진급", () => {
     expect(decideProgress({ score: 0.6, targetMastery: 0.75, retryCount: 3, maxRetryLimit: 2, hasPrerequisite: true })).toBe("CONDITIONAL");
   });
@@ -299,177 +392,6 @@ describe("검증관 지적 보강 테스트", () => {
 
   it("하향 복습인데 대상 선수 단원이 없으면 현 단원 재출제", () => {
     expect(transition({ currentNodeId: "C", nextNodeId: "N", downgradeNodeId: null, retryCount: 1, decision: "DOWNGRADE" }).testTargetNodeId).toBe("C");
-  });
-});
-
-describe("reviewSources (복습 후보, 2026-12-15 결정)", () => {
-  const now = new Date("2026-12-15T00:00:00Z");
-  const daysAgo = (d: number) => new Date(now.getTime() - d * 86_400_000);
-  const test = { id: "T", domain: "ALGEBRA", orderIndex: 10 };
-
-  it("다른 영역 약점은 넣지 않고 30% 판단에도 세지 않는다 → 약점 플래그 꺼짐, 직전 단원만", () => {
-    const r = reviewSources({
-      testNode: test,
-      weakness: [{ nodeId: "G", priority: "HIGH", domain: "GEOMETRY", orderIndex: 3 }],
-      masteries: [],
-      prevNodeId: "P",
-      now,
-    });
-    expect(r.candidates).toEqual([{ nodeId: "P", priority: "FORGET" }]);
-    expect(r.weakness).toEqual({ any: false, high: false });
-  });
-  it("시험 단원 자신의 약점은 빼고 세지 않는다 (하향 복습으로 HIGH 선수 단원을 시험할 때)", () => {
-    const r = reviewSources({
-      testNode: test,
-      weakness: [{ nodeId: "T", priority: "HIGH", domain: "ALGEBRA", orderIndex: 3 }],
-      masteries: [],
-      prevNodeId: "P",
-      now,
-    });
-    expect(r.weakness).toEqual({ any: false, high: false });
-    expect(r.candidates.map((c) => c.nodeId)).toEqual(["P"]);
-  });
-  it("약점이 있어도 숙련도 기록이 없으면 직전 단원을 함께 넣는다: HIGH H, NORMAL N 순서 → 직전 P", () => {
-    const r = reviewSources({
-      testNode: test,
-      weakness: [
-        { nodeId: "N", priority: "NORMAL", domain: "ALGEBRA", orderIndex: 3 },
-        { nodeId: "H", priority: "HIGH", domain: "ALGEBRA", orderIndex: 3 },
-      ],
-      masteries: [],
-      prevNodeId: "P",
-      now,
-    });
-    expect(r.candidates).toEqual([
-      { nodeId: "H", priority: "HIGH" },
-      { nodeId: "N", priority: "NORMAL" },
-      { nodeId: "P", priority: "FORGET" },
-    ]);
-    expect(r.weakness).toEqual({ any: true, high: true });
-  });
-  it("망각곡선: 같은 영역·앞 단원만, 점수 높은 순. A 10일·0.8 → 2, B 4일·0.2 → 3.2. 기록이 있으면 직전 단원은 넣지 않음", () => {
-    const r = reviewSources({
-      testNode: test,
-      weakness: [],
-      masteries: [
-        { nodeId: "A", mastery: 0.8, lastTestedAt: daysAgo(10), domain: "ALGEBRA", orderIndex: 3 },
-        { nodeId: "B", mastery: 0.2, lastTestedAt: daysAgo(4), domain: "ALGEBRA", orderIndex: 5 },
-        { nodeId: "LATER", mastery: 0.1, lastTestedAt: daysAgo(30), domain: "ALGEBRA", orderIndex: 12 },
-        { nodeId: "GEO", mastery: 0.1, lastTestedAt: daysAgo(30), domain: "GEOMETRY", orderIndex: 2 },
-        { nodeId: "T", mastery: 0.1, lastTestedAt: daysAgo(30), domain: "ALGEBRA", orderIndex: 10 },
-      ],
-      prevNodeId: "P",
-      now,
-    });
-    expect(r.candidates.map((c) => c.nodeId)).toEqual(["B", "A"]);
-  });
-  it("planTest 연결: HIGH 1개 + 직전 단원, N_core 12 → 복습 round(3.6)=4 (H 3 + P 1), 현 진도 8", () => {
-    const src = reviewSources({
-      testNode: test,
-      weakness: [{ nodeId: "H", priority: "HIGH", domain: "ALGEBRA", orderIndex: 3 }],
-      masteries: [],
-      prevNodeId: "P",
-      now,
-    });
-    const p = planTest({ minutes: 30, kUnit: 1, wSpeed: 0.5, wConcept: 0.5, wStamina: 0.5, ...src, nCoreOverride: 12 });
-    expect(p.review.map((x) => [x.nodeId, x.mid])).toEqual([
-      ["H", 3],
-      ["P", 1],
-    ]);
-    expect([p.nReview, p.nCurrent]).toEqual([4, 8]);
-  });
-});
-
-describe("검증관 2차 지적 보강", () => {
-  const now = new Date("2026-12-15T00:00:00Z");
-  const daysAgo = (d: number) => new Date(now.getTime() - d * 86_400_000);
-  const test = { id: "T", domain: "ALGEBRA", orderIndex: 10 };
-
-  it("HIGH 4개, 복습 10 → H1·H2·H3 각 3 (3단원 상한으로 H4 제외), 남은 1은 leftover", () => {
-    const r = allocateReview(10, ["H1", "H2", "H3", "H4"].map((nodeId) => ({ nodeId, priority: "HIGH" as const })));
-    expect(r.rows.map((x) => [x.nodeId, x.mid])).toEqual([
-      ["H1", 3],
-      ["H2", 3],
-      ["H3", 3],
-    ]);
-    expect(r.leftover).toBe(1);
-  });
-  it("HIGH 2개 + 망각 1개, 복습 8 → H1 3, H2 3, F 2 (HIGH가 아닌 단원은 상한 없음)", () => {
-    const r = allocateReview(8, [
-      { nodeId: "H1", priority: "HIGH" },
-      { nodeId: "H2", priority: "HIGH" },
-      { nodeId: "F", priority: "FORGET" },
-    ]);
-    expect(r.rows.map((x) => [x.nodeId, x.mid])).toEqual([
-      ["H1", 3],
-      ["H2", 3],
-      ["F", 2],
-    ]);
-    expect(r.leftover).toBe(0);
-  });
-  it("기록은 있지만 전부 다른 영역·뒤 단원 → 망각 후보 0개라 직전 단원 P", () => {
-    const r = reviewSources({
-      testNode: test,
-      weakness: [],
-      masteries: [
-        { nodeId: "GEO", mastery: 0.1, lastTestedAt: daysAgo(9), domain: "GEOMETRY", orderIndex: 3 },
-        { nodeId: "LATER", mastery: 0.1, lastTestedAt: daysAgo(9), domain: "ALGEBRA", orderIndex: 11 },
-      ],
-      prevNodeId: "P",
-      now,
-    });
-    expect(r.candidates).toEqual([{ nodeId: "P", priority: "FORGET" }]);
-  });
-  it("시드에서 빠진 단원(orderIndex −3) 기록은 망각 후보가 아니다 → 직전 단원 P", () => {
-    const r = reviewSources({
-      testNode: test,
-      weakness: [],
-      masteries: [{ nodeId: "OLD", mastery: 0.1, lastTestedAt: daysAgo(30), domain: "ALGEBRA", orderIndex: -3 }],
-      prevNodeId: "P",
-      now,
-    });
-    expect(r.candidates).toEqual([{ nodeId: "P", priority: "FORGET" }]);
-  });
-  it("직전 단원도 기록도 없음 → 후보 0개, planTest에서 복습 round(1.2)=1이 현 진도로 → N_core 6 전부 현 진도", () => {
-    const src = reviewSources({ testNode: test, weakness: [], masteries: [], prevNodeId: null, now });
-    expect(src).toEqual({ candidates: [], weakness: { any: false, high: false } });
-    const p = planTest({ minutes: 30, kUnit: 1, wSpeed: 0.5, wConcept: 0.5, wStamina: 0.5, ...src });
-    expect([p.nCore, p.nReview, p.nCurrent]).toEqual([6, 0, 6]);
-  });
-  it("약점도 시험 단원보다 앞선 단원만: 뒤 단원 C(12)의 NORMAL 약점은 빼고 세지 않는다 → 직전 단원 P만", () => {
-    const r = reviewSources({
-      testNode: test,
-      weakness: [{ nodeId: "C", priority: "NORMAL", domain: "ALGEBRA", orderIndex: 12 }],
-      masteries: [],
-      prevNodeId: "P",
-      now,
-    });
-    expect(r.candidates).toEqual([{ nodeId: "P", priority: "FORGET" }]);
-    expect(r.weakness).toEqual({ any: false, high: false });
-  });
-  it("NORMAL 약점만 → 플래그 {any: true, high: false}", () => {
-    const r = reviewSources({ testNode: test, weakness: [{ nodeId: "N", priority: "NORMAL", domain: "ALGEBRA", orderIndex: 3 }], masteries: [], prevNodeId: null, now });
-    expect(r.weakness).toEqual({ any: true, high: false });
-  });
-});
-
-describe("경계 보강", () => {
-  it("difficultyRatio 부동소수: 0.1+0.3(=0.4000000000000001) → 2:5:2, 0.7000000000000001 → 2:5:2", () => {
-    expect(difficultyRatio(0.1 + 0.3)).toEqual(difficultyRatio(0.4));
-    expect(difficultyRatio(0.7000000000000001)).toEqual(difficultyRatio(0.7));
-  });
-  it("forgettingOrder: 동점이면 입력 순서, 경과 0일은 점수 0이라 맨 뒤", () => {
-    const now = new Date("2026-12-15T00:00:00Z");
-    const ago = (d: number) => new Date(now.getTime() - d * 86_400_000);
-    const order = forgettingOrder(
-      [
-        { id: "today", mastery: 0, lastTestedAt: now },
-        { id: "x", mastery: 0.5, lastTestedAt: ago(4) },
-        { id: "y", mastery: 0.5, lastTestedAt: ago(4) },
-      ],
-      now,
-    );
-    expect(order.map((o) => o.id)).toEqual(["x", "y", "today"]);
   });
 });
 
@@ -516,7 +438,7 @@ describe("weaknessOutcome (약점 해소·순환, 목표 0.75)", () => {
     const r = weaknessOutcome({ entries, unitScores: [{ nodeId: "A", observed: 1 }], targetMastery: 0.75, checkedNodeIds: ["A"] });
     expect(r).toEqual({ resolve: [], requeue: ["w1"] });
   });
-  it("observed가 null(핵심 구간에 안 나옴)이면 아무것도 하지 않는다", () => {
+  it("observed가 null(시험에 안 나옴)이면 아무것도 하지 않는다", () => {
     expect(weaknessOutcome({ entries, unitScores: [{ nodeId: "A", observed: null }], targetMastery: 0.75, checkedNodeIds: [] })).toEqual({ resolve: [], requeue: [] });
   });
 });
@@ -546,18 +468,16 @@ describe("나중 관찰 우선·대기열 반영 (2026-12-15 결정)", () => {
     { id: "h4", nodeId: "H4", priority: "HIGH" as const },
     { id: "n1", nodeId: "N1", priority: "NORMAL" as const },
   ];
-  it("순환한 H1은 HIGH 맨 뒤로: [h2,h3,h4,n1,h1] → reviewSources HIGH 순서 H2,H3,H4,H1 → 복습 9문항이면 H2·H3·H4 각 3 (H1은 이번에 빠짐)", () => {
+  it("순환한 H1은 HIGH 맨 뒤로: [h2,h3,h4,n1,h1] → 보강 단원 H2,H3,H4,H1 → N_core 12(복습 칸 9)면 H2·H3·H4 각 3 (H1은 이번에 빠짐)", () => {
     const r = applyPendingWeakness(queue, { resolve: [], requeue: ["h1"] });
     expect(r.ordered.map((w) => w.id)).toEqual(["h2", "h3", "h4", "n1", "h1"]);
-    const src = reviewSources({
+    const units = highReviewUnits({
       testNode: { id: "T", domain: "ALGEBRA", orderIndex: 10 },
       weakness: r.ordered.map((w) => ({ nodeId: w.nodeId, priority: w.priority, domain: "ALGEBRA", orderIndex: 3 })),
-      masteries: [],
-      prevNodeId: null,
-      now: new Date("2026-12-15T00:00:00Z"),
     });
-    expect(src.candidates.filter((c) => c.priority === "HIGH").map((c) => c.nodeId)).toEqual(["H2", "H3", "H4", "H1"]);
-    expect(allocateReview(9, src.candidates).rows.map((x) => [x.nodeId, x.mid])).toEqual([
+    expect(units).toEqual(["H2", "H3", "H4", "H1"]);
+    const p = planTest({ ...base30, highUnits: units, previous: [], nCoreOverride: 12 });
+    expect(p.review.map((x) => [x.nodeId, x.mix.MID])).toEqual([
       ["H2", 3],
       ["H3", 3],
       ["H4", 3],
@@ -572,19 +492,16 @@ describe("나중 관찰 우선·대기열 반영 (2026-12-15 결정)", () => {
   it("해소 예정이 아닌 id를 골라도 무시", () => {
     expect(applyPendingWeakness(queue, { resolve: ["h2"], requeue: [] }, ["h1", "h2"]).resolveIds).toEqual(["h2"]);
   });
-  it("유일한 HIGH 약점이 해소 예정 → 플래그 꺼짐 → N_core 12 복습 round(2.4)=2 (20%), 직전 단원 P", () => {
+  it("유일한 HIGH 약점이 해소 예정 → 보강 단원 없음 → 복습은 오답만", () => {
     const one = [{ id: "h", nodeId: "H", priority: "HIGH" as const }];
     const r = applyPendingWeakness(one, { resolve: ["h"], requeue: [] });
-    const src = reviewSources({
+    const units = highReviewUnits({
       testNode: { id: "T", domain: "ALGEBRA", orderIndex: 10 },
       weakness: r.ordered.map((w) => ({ nodeId: w.nodeId, priority: w.priority, domain: "ALGEBRA", orderIndex: 3 })),
-      masteries: [],
-      prevNodeId: "P",
-      now: new Date("2026-12-15T00:00:00Z"),
     });
-    expect(src.weakness).toEqual({ any: false, high: false });
-    const p = planTest({ minutes: 30, kUnit: 1, wSpeed: 0.5, wConcept: 0.5, wStamina: 0.5, ...src, nCoreOverride: 12 });
-    expect(p.review.map((x) => [x.nodeId, x.mid])).toEqual([["P", 2]]);
+    expect(units).toEqual([]);
+    const p = planTest({ ...base30, highUnits: units, previous: [pq(4, "A", "MID", "WRONG")], nCoreOverride: 12 });
+    expect(p.review.map((x) => [x.source, x.nodeId, x.questionNums])).toEqual([["WRONG", "A", [4]]]);
   });
 });
 
@@ -644,92 +561,5 @@ describe("순환 순서: 미리 계산 = DB 정렬", () => {
     const predicted = r.ordered.map((w) => w.id);
     expect(byPriority(db.map((w) => w.id), "HIGH")).toEqual(byPriority(predicted, "HIGH"));
     expect(byPriority(db.map((w) => w.id), "NORMAL")).toEqual(byPriority(predicted, "NORMAL"));
-  });
-});
-
-describe("수업 시간 기준 문항 수 (2026-12-15 결정: 수업 180분, 개념 설명 날 −30분, 상한 없음)", () => {
-  it("solvingMinutes: 180분 → 180, 개념 설명 → 150, 20분 수업에 개념 설명 → 최소 5", () => {
-    expect(solvingMinutes(180, false)).toBe(180);
-    expect(solvingMinutes(180, true)).toBe(150);
-    expect(solvingMinutes(20, true)).toBe(5);
-  });
-  it("보통 학생 180분: t = 1140/9/0.5 = 253.33초, 10800/253.33 = 42.63 × 0.85 = 36.24 → 36", () => {
-    const r = computeNCore({ minutes: 180, kUnit: 1, wSpeed: 0.5, wConcept: 0.5, wStamina: 0.5 });
-    expect(r.tExpected).toBeCloseTo(1140 / 9 / 0.5, 9);
-    expect(r.raw).toBeCloseTo(36.237, 2);
-    expect(r.nCore).toBe(36);
-  });
-  it("보통 학생 개념 설명 날 150분: 9000/253.33 = 35.53 × 0.85 = 30.20 → 30", () => {
-    const r = computeNCore({ minutes: solvingMinutes(180, true), kUnit: 1, wSpeed: 0.5, wConcept: 0.5, wStamina: 0.5 });
-    expect(r.raw).toBeCloseTo(30.197, 2);
-    expect(r.nCore).toBe(30);
-  });
-  it("상위 학생 180분: k 1.2, 속도 0.9, 개념 0.8(1:5:3), 지구력 0.8 → t 200초, 54 × 0.94 = 50.76 → 51", () => {
-    const r = computeNCore({ minutes: 180, kUnit: 1.2, wSpeed: 0.9, wConcept: 0.8, wStamina: 0.8 });
-    expect(r.tExpected).toBeCloseTo(200, 9);
-    expect(r.nCore).toBe(51);
-  });
-  it("36문항·약점 있음 → 복습 round(10.8)=11, HIGH 1개(3) + 망각 단원 2개(4·4), 현 진도 25 = 2:5:2 → 하 round(5.56)=6, 상 6, 중 13", () => {
-    const p = planTest({
-      minutes: 180,
-      kUnit: 1,
-      wSpeed: 0.5,
-      wConcept: 0.5,
-      wStamina: 0.5,
-      candidates: [
-        { nodeId: "H", priority: "HIGH" },
-        { nodeId: "F1", priority: "FORGET" },
-        { nodeId: "F2", priority: "FORGET" },
-      ],
-      weakness: { any: true, high: true },
-    });
-    expect([p.nCore, p.nReview, p.nCurrent]).toEqual([36, 11, 25]);
-    expect(p.review.map((x) => [x.nodeId, x.mid])).toEqual([
-      ["H", 3],
-      ["F1", 4],
-      ["F2", 4],
-    ]);
-    expect(p.current).toEqual({ low: 6, mid: 13, high: 6 });
-  });
-});
-
-describe("상한 없음·경계 (검증관 지적 보강)", () => {
-  it("clampCore: 200 → 200, 4.5 → 5, 4.4 → 5, 31.5 → 32", () => {
-    expect(clampCore(200)).toBe(200);
-    expect(clampCore(4.5)).toBe(5);
-    expect(clampCore(4.4)).toBe(5);
-    expect(clampCore(31.5)).toBe(32);
-  });
-  it("solvingMinutes 경계: (35, 개념) → 5, (36, 개념) → 6, (30, 개념) → 5", () => {
-    expect(solvingMinutes(35, true)).toBe(5);
-    expect(solvingMinutes(36, true)).toBe(6);
-    expect(solvingMinutes(30, true)).toBe(5);
-  });
-  it("nCoreOverride 50은 잘리지 않음: 약점 없음 → 복습 round(10)=10, 현 진도 40", () => {
-    const p = planTest({
-      minutes: 30, kUnit: 1, wSpeed: 0.5, wConcept: 0.5, wStamina: 0.5,
-      candidates: [{ nodeId: "F1", priority: "FORGET" }],
-      weakness: { any: false, high: false },
-      nCoreOverride: 50,
-    });
-    expect([p.nCore, p.nReview, p.nCurrent]).toEqual([50, 10, 40]);
-  });
-});
-
-describe("PRD F2 예시 (결손 체크 → 개념 설명 날 150분)", () => {
-  it("보통 학생 150분: N_core 30, 복습 round(9)=9 → H 3·F1 3·F2 3, 현 진도 21 → 하 round(4.67)=5 / 상 5 / 중 11, 총 30", () => {
-    const p = planTest({
-      minutes: solvingMinutes(180, true),
-      kUnit: 1, wSpeed: 0.5, wConcept: 0.5, wStamina: 0.5,
-      candidates: [
-        { nodeId: "H", priority: "HIGH" },
-        { nodeId: "F1", priority: "FORGET" },
-        { nodeId: "F2", priority: "FORGET" },
-      ],
-      weakness: { any: true, high: true },
-    });
-    expect([p.nCore, p.nReview, p.nCurrent]).toEqual([30, 9, 21]);
-    expect(p.review.map((x) => [x.nodeId, x.mid])).toEqual([["H", 3], ["F1", 3], ["F2", 3]]);
-    expect(p.current).toEqual({ low: 5, mid: 11, high: 5 });
   });
 });

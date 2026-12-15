@@ -3,7 +3,7 @@ import Link from "next/link";
 import { ClipboardCheck, ClipboardPlus, Hourglass } from "lucide-react";
 import { getDashboard } from "@/lib/queries";
 import { parsePrescription } from "@/lib/prescription";
-import { DOMAINS, DOMAIN_LABEL, type Domain } from "@/lib/domain";
+import { DIFFICULTY_LABEL, DOMAINS, DOMAIN_LABEL, type Domain } from "@/lib/domain";
 import { DOMAIN_STYLE } from "@/lib/ui";
 import { ConceptBadge, DecisionBadge } from "@/components/prescription-card";
 
@@ -108,7 +108,7 @@ async function Cards() {
                   </p>
                   <p className="text-xs text-slate-500">
                     {upcoming.targetNode.gradeLevel} {upcoming.targetNode.unitName}
-                    {upcomingRx && ` · 하 ${upcomingRx.plan.current.low} / 중 ${upcomingRx.plan.current.mid} / 상 ${upcomingRx.plan.current.high}`}
+                    {upcomingRx && ` · 매쓰플랫 난이도 ${DIFFICULTY_LABEL[upcomingRx.plan.button]}`}
                   </p>
                   {upcomingRx && <p className="mt-1 line-clamp-2 text-xs text-violet-800">{upcomingRx.interventionGuide}</p>}
                 </div>

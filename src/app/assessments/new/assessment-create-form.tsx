@@ -3,17 +3,17 @@
 import { useActionState, useMemo, useState } from "react";
 import { Calculator, Plus, Trash2 } from "lucide-react";
 import { createAssessment } from "../actions";
-import { DOMAINS, DOMAIN_LABEL, MINUTES_INPUT_MAX, N_CORE_INPUT_MAX, N_CORE_MIN, type Domain } from "@/lib/domain";
+import { DIFFICULTIES, DIFFICULTY_LABEL, DOMAINS, DOMAIN_LABEL, MINUTES_INPUT_MAX, N_CORE_INPUT_MAX, N_CORE_MIN, type Domain } from "@/lib/domain";
 import { mixTotal, type DifficultyMix, type FormState } from "@/lib/assessment-input";
 import type { CurriculumOption, getAssessmentSetup } from "@/lib/queries";
 import { DOMAIN_STYLE } from "@/lib/ui";
-import { planTest, type NCoreInput, type ReviewCandidate } from "@/lib/engine/prescribe";
+import { emptyMix, planTest, type NCoreInput, type PreviousQuestion } from "@/lib/engine/prescribe";
 
 /** 영역별 §3.3 엔진 입력 (시험 시간 제외) */
-export type EngineInputs = Omit<NCoreInput, "minutes"> & { candidates: ReviewCandidate[]; weakness: { any: boolean; high: boolean } };
+export type EngineInputs = Omit<NCoreInput, "minutes"> & { highUnits: string[]; previous: PreviousQuestion[] };
 
 type Setup = NonNullable<Awaited<ReturnType<typeof getAssessmentSetup>>>;
-type ReviewRow = DifficultyMix & { key: number; nodeId: string };
+type ReviewRow = { key: number; nodeId: string; mix: DifficultyMix; /** 오답이면 지난 시험 번호 */ note?: string };
 
 const NODE_KEY: Record<Domain, "algebraNode" | "geometryNode" | "statisticsNode"> = {
   ALGEBRA: "algebraNode",
@@ -31,7 +31,13 @@ function enginePlan(engine: Partial<Record<Domain, EngineInputs>>, domain: Domai
   return {
     nCore: p.nCore,
     tExpected: p.tExpected,
-    review: p.review.map((r) => ({ key: ++rowKey, nodeId: r.nodeId, low: r.low, mid: r.mid, high: r.high })),
+    button: p.button,
+    review: p.review.map((r): ReviewRow => ({
+      key: ++rowKey,
+      nodeId: r.nodeId,
+      mix: r.mix,
+      note: r.source === "WRONG" ? `지난 시험 ${r.questionNums.join(", ")}번 오답` : "결손 선수 단원 보강",
+    })),
     current: p.current,
   };
 }
@@ -53,7 +59,7 @@ export function AssessmentCreateForm({
   const [minutes, setMinutes] = useState(student.classMinutes);
   const [suggestion, setSuggestion] = useState(() => enginePlan(engine, available[0], student.classMinutes));
   const [review, setReview] = useState<ReviewRow[]>(() => suggestion?.review ?? []);
-  const [current, setCurrent] = useState<DifficultyMix>(() => suggestion?.current ?? { low: 2, mid: 5, high: 2 });
+  const [current, setCurrent] = useState<DifficultyMix>(() => suggestion?.current ?? { ...emptyMix(), MID: 9 });
 
   function applyEngine(d: Domain | undefined, m: number) {
     const plan = enginePlan(engine, d, m);
@@ -64,13 +70,12 @@ export function AssessmentCreateForm({
     }
   }
 
-  const nReview = review.reduce((s, r) => s + mixTotal(r), 0);
+  const nReview = review.reduce((s, r) => s + mixTotal(r.mix), 0);
   const nCurrent = mixTotal(current);
   const nCore = nReview + nCurrent;
-  const reviewRatio = nCore ? nReview / nCore : 0;
 
   const payload = useMemo(
-    () => JSON.stringify({ studentId: student.id, domain, allocatedMinutes: minutes, review: review.map((r) => ({ nodeId: r.nodeId, low: r.low, mid: r.mid, high: r.high })), current }),
+    () => JSON.stringify({ studentId: student.id, domain, allocatedMinutes: minutes, review: review.map((r) => ({ nodeId: r.nodeId, mix: r.mix })), current }),
     [student.id, domain, minutes, review, current],
   );
 
@@ -149,7 +154,8 @@ export function AssessmentCreateForm({
           <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg bg-indigo-50 px-3 py-2 text-sm text-indigo-900 ring-1 ring-indigo-200">
             <Calculator className="size-4" aria-hidden />
             <span>
-              엔진 추천: <b className="tabular-nums">{suggestion.nCore}</b>문항 (문항당 예상 {Math.round(suggestion.tExpected)}초)
+              엔진 추천: <b className="tabular-nums">{suggestion.nCore}</b>문항 (문항당 예상 {Math.round(suggestion.tExpected)}초) · 현 진도는 매쓰플랫 난이도{" "}
+              <b>{DIFFICULTY_LABEL[suggestion.button]}</b> 선택
             </span>
             <button
               type="button"
@@ -166,12 +172,12 @@ export function AssessmentCreateForm({
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">① 복습 구간</h2>
-            <p className="mt-1 text-sm text-slate-500">약점 대기열 단원이 먼저 채워집니다. 권장 비율은 전체 문항의 20~30%입니다.</p>
+            <p className="mt-1 text-sm text-slate-500">결손 선수 단원 보강(단원당 &apos;중&apos; 3문항)과 이 영역에서 가장 최근에 채점한 시험의 오답(X)이 채워집니다. T·C 문항은 숙제로 돌리세요.</p>
           </div>
           <button
             type="button"
-            onClick={() => setReview((r) => [...r, { key: ++rowKey, nodeId: "", low: 0, mid: 2, high: 0 }])}
-            disabled={review.length >= 6}
+            onClick={() => setReview((r) => [...r, { key: ++rowKey, nodeId: "", mix: { ...emptyMix(), MID: 1 } }])}
+            disabled={review.length >= 10}
             className="inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-sm text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50 disabled:opacity-50"
           >
             <Plus className="size-4" aria-hidden /> 복습 단원 추가
@@ -182,7 +188,7 @@ export function AssessmentCreateForm({
           {review.map((row, i) => (
             <li key={row.key} className="flex flex-wrap items-end gap-3">
               <label className="min-w-64 flex-1 text-xs text-slate-500">
-                복습 단원 {i + 1}
+                복습 {i + 1}{row.note && <span className="ml-1 text-slate-400">· {row.note}</span>}
                 <select
                   value={row.nodeId}
                   onChange={(e) => setReview((rs) => rs.map((r) => (r.key === row.key ? { ...r, nodeId: e.target.value } : r)))}
@@ -200,7 +206,7 @@ export function AssessmentCreateForm({
                   ))}
                 </select>
               </label>
-              <MixInputs value={row} onChange={(m) => setReview((rs) => rs.map((r) => (r.key === row.key ? { ...r, ...m } : r)))} label={`복습 단원 ${i + 1}`} />
+              <MixInputs value={row.mix} onChange={(m) => setReview((rs) => rs.map((r) => (r.key === row.key ? { ...r, mix: { ...r.mix, ...m } } : r)))} label={`복습 ${i + 1}`} />
               <button
                 type="button"
                 onClick={() => setReview((rs) => rs.filter((r) => r.key !== row.key))}
@@ -227,11 +233,7 @@ export function AssessmentCreateForm({
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
         <p className="text-sm text-slate-700">
           총 <b className="tabular-nums">{nCore}</b>문항 = 복습 <b className="tabular-nums">{nReview}</b> + 현 진도 <b className="tabular-nums">{nCurrent}</b>
-          <span className="ml-2 text-slate-500">· 복습 {Math.round(reviewRatio * 100)}%</span>
           {(nCore < N_CORE_MIN || nCore > N_CORE_INPUT_MAX) && <span className="ml-2 text-red-600">문항 수는 {N_CORE_MIN}~{N_CORE_INPUT_MAX}개</span>}
-          {nCore >= N_CORE_MIN && nReview > 0 && (reviewRatio < 0.2 || reviewRatio > 0.3) && (
-            <span className="ml-2 text-amber-600">권장 복습 비율(20~30%) 밖</span>
-          )}
         </p>
         <button
           type="submit"
@@ -246,24 +248,19 @@ export function AssessmentCreateForm({
 }
 
 function MixInputs({ value, onChange, label }: { value: DifficultyMix; onChange: (m: Partial<DifficultyMix>) => void; label: string }) {
-  const fields = [
-    ["low", "하"],
-    ["mid", "중"],
-    ["high", "상"],
-  ] as const;
   return (
     <div className="flex gap-2">
-      {fields.map(([k, name]) => (
+      {DIFFICULTIES.map((k) => [k, DIFFICULTY_LABEL[k]] as const).map(([k, name]) => (
         <label key={k} className="text-xs text-slate-500">
           {name}
           <input
             type="number"
             min={0}
-            max={30}
+            max={N_CORE_INPUT_MAX}
             value={value[k]}
             aria-label={`${label} ${name} 문항 수`}
-            onChange={(e) => onChange({ [k]: Math.max(0, Math.min(30, Math.trunc(Number(e.target.value) || 0))) })}
-            className="mt-1 block w-16 rounded-lg border border-slate-300 px-2 py-1.5 text-right text-sm text-slate-900 tabular-nums focus:border-indigo-500 focus:outline-none"
+            onChange={(e) => onChange({ [k]: Math.max(0, Math.min(N_CORE_INPUT_MAX, Math.trunc(Number(e.target.value) || 0))) })}
+            className="mt-1 block w-14 rounded-lg border border-slate-300 px-2 py-1.5 text-right text-sm text-slate-900 tabular-nums focus:border-indigo-500 focus:outline-none"
           />
         </label>
       ))}

@@ -308,7 +308,7 @@ async function Profile({
           <h2 id="weak-heading" className="text-base font-semibold text-slate-900">
             약점 대기열
           </h2>
-          <p className="mb-3 mt-1 text-xs text-slate-400">위에서부터 복습 차례. 시험에서 그 단원 성취도가 목표 이상이면 처방전에 ‘해소 예정’으로 올라와 승인 때 해소되고, 못 미치면 같은 우선순위 맨 뒤로 갑니다.</p>
+          <p className="mb-3 mt-1 text-xs text-slate-400">HIGH(결손 체크한 선수 단원)는 위에서부터 다음 시험에 단원당 3문항씩 보강합니다. NORMAL은 복습에 자동으로 나오지 않고 기록으로 남습니다. 시험에서 그 단원 성취도가 목표 이상이면 처방전에 ‘해소 예정’으로 올라와 승인 때 해소되고, 못 미치면 같은 우선순위 맨 뒤로 갑니다.</p>
           {query.weaknessResolved === "1" && (
             <p role="status" className="mb-3 rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800 ring-1 ring-emerald-200">
               약점 단원을 해소했습니다.

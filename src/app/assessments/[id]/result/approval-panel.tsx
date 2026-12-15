@@ -6,7 +6,7 @@ import { approvePrescription, modifyPrescription, regeneratePrescription } from 
 import type { FormState } from "@/lib/assessment-input";
 import { CONCEPT_EXPLANATION_MINUTES, DOMAINS, DOMAIN_LABEL, MINUTES_INPUT_MAX, N_CORE_INPUT_MAX, N_CORE_MIN, type Domain } from "@/lib/domain";
 import { solvingMinutes, type Decision } from "@/lib/engine/prescribe";
-import { DECISION_LABEL } from "@/lib/prescription-labels";
+import { DECISION_LABEL, WRONG_MODES, WRONG_MODE_LABEL, type WrongMode } from "@/lib/prescription-labels";
 import type { CurriculumOption } from "@/lib/queries";
 
 export type ApprovalDefaults = {
@@ -20,6 +20,10 @@ export type ApprovalDefaults = {
   nCore: number;
   /** 해소 예정 약점 단원 (기본 체크) */
   resolve: { id: string; unitName: string; gradeLevel: string; score: number }[];
+  /** 오답 출제 방식 (같은 문제 / 쌍둥이) */
+  wrongMode: WrongMode;
+  /** 다음 시험에 들어가는 지난 시험 오답 수 (0이면 선택지를 숨긴다) */
+  wrongCount: number;
 };
 
 export function ApprovalPanel({
@@ -45,6 +49,8 @@ export function ApprovalPanel({
   const [minutes, setMinutes] = useState(defaults.minutes);
   // 풀이 시간이 바뀌면 문항 수 칸을 비워 새 풀이 시간으로 다시 계산되게 한다 (§3.7)
   const [nCore, setNCore] = useState(String(defaults.nCore));
+  // 오답 출제 방식은 [승인]과 [수정] 모두에 쓰인다 (메모 없이 승인 때도 고를 수 있게)
+  const [wrongMode, setWrongMode] = useState<WrongMode>(defaults.wrongMode);
 
   const busy = approving || regenerating || modifying;
   const message = approveState.message ?? regenState.message ?? modifyState.message;
@@ -69,9 +75,24 @@ export function ApprovalPanel({
         </div>
       )}
 
+      {defaults.wrongCount > 0 && (
+        <fieldset className="mt-4 flex flex-wrap items-center gap-4 text-sm text-slate-700">
+          <legend className="sr-only">오답 출제 방식</legend>
+          <span className="text-slate-500">지난 시험 오답 {defaults.wrongCount}문항을</span>
+          {WRONG_MODES.map((m) => (
+            <label key={m} className="flex items-center gap-1.5">
+              <input type="radio" name="wrongModeChoice" value={m} checked={wrongMode === m} onChange={() => setWrongMode(m)} className="size-4 accent-indigo-600" />
+              {WRONG_MODE_LABEL[m]}
+            </label>
+          ))}
+          <span className="text-slate-500">로 출제</span>
+        </fieldset>
+      )}
+
       <div className="mt-4 flex flex-wrap gap-3">
         <form action={approveAction}>
           <input type="hidden" name="assessmentId" value={assessmentId} />
+          <input type="hidden" name="wrongMode" value={wrongMode} />
           <button
             type="submit"
             disabled={busy}
@@ -104,6 +125,7 @@ export function ApprovalPanel({
       {editing && (
         <form action={modifyAction} className="mt-5 space-y-4 border-t border-slate-100 pt-5">
           <input type="hidden" name="assessmentId" value={assessmentId} />
+          <input type="hidden" name="wrongMode" value={wrongMode} />
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="text-sm text-slate-700">
               진도 판정

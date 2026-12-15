@@ -12,15 +12,47 @@ export const DOMAIN_LABEL: Record<Domain, string> = {
   STATISTICS: "통계",
 };
 
-export const DIFFICULTIES = ["LOW", "MID", "HIGH"] as const;
+/** 난이도 5단계 — 매쓰플랫과 같다 (2026-12-15 결정). 배열 순서 = 쉬운 것부터 */
+export const DIFFICULTIES = ["LOW", "MID_LOW", "MID", "HIGH", "TOP"] as const;
 export const DifficultySchema = z.enum(DIFFICULTIES);
 export type Difficulty = z.infer<typeof DifficultySchema>;
 
-/** 난이도 가중 성취도 배점 (CLAUDE.md §3.4) */
+export const DIFFICULTY_LABEL: Record<Difficulty, string> = {
+  LOW: "하",
+  MID_LOW: "중하",
+  MID: "중",
+  HIGH: "상",
+  TOP: "최상",
+};
+
+/** 난이도 가중 성취도 배점 (CLAUDE.md §3.4, 중하·최상은 2026-12-15 결정) */
 export const DIFFICULTY_POINTS: Record<Difficulty, number> = {
   LOW: 1.0,
+  MID_LOW: 1.25,
   MID: 1.5,
   HIGH: 2.2,
+  TOP: 3.0,
+};
+
+/** 문항당 표준 풀이 시간(초) (CLAUDE.md §3.3, 중하·최상은 2026-12-15 결정) */
+export const DIFFICULTY_SECONDS: Record<Difficulty, number> = {
+  LOW: 60,
+  MID_LOW: 90,
+  MID: 120,
+  HIGH: 210,
+  TOP: 300,
+};
+
+/**
+ * 매쓰플랫 [난이도 비율 선택]의 기본값(%): 어느 난이도 버튼을 누르면 하·중하·중·상·최상이 몇 %씩 나오는지.
+ * 출제 처방은 이 비율을 그대로 쓴다 (2026-12-15 결정). 선생님이 매쓰플랫 기본값을 바꾸면 여기도 같이 바꾼다.
+ */
+export const MATHFLAT_BUTTON_RATIO: Record<Difficulty, Record<Difficulty, number>> = {
+  LOW: { LOW: 100, MID_LOW: 0, MID: 0, HIGH: 0, TOP: 0 },
+  MID_LOW: { LOW: 30, MID_LOW: 40, MID: 30, HIGH: 0, TOP: 0 },
+  MID: { LOW: 10, MID_LOW: 30, MID: 40, HIGH: 20, TOP: 0 },
+  HIGH: { LOW: 0, MID_LOW: 0, MID: 40, HIGH: 40, TOP: 20 },
+  TOP: { LOW: 0, MID_LOW: 0, MID: 0, HIGH: 50, TOP: 50 },
 };
 
 export const SECTIONS = ["REVIEW", "CURRENT"] as const;

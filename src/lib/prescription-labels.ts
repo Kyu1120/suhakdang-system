@@ -16,3 +16,8 @@ export const FOCUS_LABEL: Record<(typeof FOCUS_VALUES)[number], string> = {
   CARELESS: "실수 교정",
   NONE: "없음",
 };
+
+/** 지난 시험 오답(X)을 다시 낼 때: 같은 문제 그대로 / 쌍둥이 문제(숫자만 바꾼 문제) — 선생님이 고른다 (2026-12-15 결정) */
+export const WRONG_MODES = ["SAME", "TWIN"] as const;
+export type WrongMode = (typeof WRONG_MODES)[number];
+export const WRONG_MODE_LABEL: Record<WrongMode, string> = { SAME: "같은 문제", TWIN: "쌍둥이 문제" };

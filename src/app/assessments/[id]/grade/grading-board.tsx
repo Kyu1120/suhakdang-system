@@ -4,7 +4,7 @@ import { useActionState, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Keyboard } from "lucide-react";
 import { gradingWarnings } from "@/lib/grading-check";
 import { gradeAssessment } from "../../actions";
-import { GRADING_HOTKEYS, type Difficulty, type Domain, type QuestionStatus, type Section } from "@/lib/domain";
+import { DIFFICULTY_LABEL, GRADING_HOTKEYS, type Difficulty, type Domain, type QuestionStatus, type Section } from "@/lib/domain";
 import { weightedScore, type GradedQuestion } from "@/lib/engine/scoring";
 import type { FormState } from "@/lib/assessment-input";
 import { formatPercent } from "@/lib/ui";
@@ -19,9 +19,9 @@ const STATUS_UI: Record<QuestionStatus, { mark: string; label: string; cls: stri
   TIME_OUT: { mark: "T", label: "시간부족", cls: "bg-amber-400 text-amber-950 ring-amber-400" },
   CALC_ERROR: { mark: "C", label: "계산실수", cls: "bg-violet-500 text-white ring-violet-500" },
 };
-const DIFF_LABEL: Record<string, string> = { LOW: "하", MID: "중", HIGH: "상" };
+const DIFF_LABEL: Record<string, string> = DIFFICULTY_LABEL;
 const SECTION_UI: Record<Section, { title: string; hint: string }> = {
-  REVIEW: { title: "① 복습 구간", hint: "누적 복습·약점 단원" },
+  REVIEW: { title: "① 복습 구간", hint: "결손 선수 단원 보강·지난 시험 오답" },
   CURRENT: { title: "② 현 진도 구간", hint: "오늘 수업 단원" },
 };
 

@@ -3,13 +3,13 @@ import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import { prisma } from "./prisma";
 import { CLAUDE_MODEL, getAnthropic, hasAnthropicCredentials } from "./ai";
-import { CONCEPT_EXPLANATION_MINUTES, DOMAIN_LABEL, DomainSchema, N_CORE_INPUT_MAX, N_CORE_MIN, type Domain } from "./domain";
+import { CONCEPT_EXPLANATION_MINUTES, DIFFICULTY_LABEL, DOMAIN_LABEL, DifficultySchema, DomainSchema, N_CORE_INPUT_MAX, N_CORE_MIN, QuestionStatusSchema, type Domain } from "./domain";
 import { parseSnapshot, type WeightSnapshot } from "./assessment-input";
 import {
   DECISIONS,
   clampCore,
   decideProgress,
-  reviewSources,
+  highReviewUnits,
   weaknessOutcome,
   applyPendingWeakness,
   queueSignature,
@@ -19,9 +19,9 @@ import {
   weakestPrerequisite,
   type Decision,
 } from "./engine/prescribe";
-import { DECISION_LABEL, FOCUS_VALUES } from "./prescription-labels";
+import { DECISION_LABEL, FOCUS_VALUES, WRONG_MODES, type WrongMode } from "./prescription-labels";
 
-export { DECISION_LABEL, FOCUS_LABEL, FOCUS_VALUES } from "./prescription-labels";
+export { DECISION_LABEL, FOCUS_LABEL, FOCUS_VALUES, WRONG_MODE_LABEL, WRONG_MODES, type WrongMode } from "./prescription-labels";
 
 /**
  * AI 수업 처방전 (PRD F2·F5, CLAUDE.md §3.7)
@@ -49,7 +49,9 @@ export const CONCEPT_FIELD: Record<Domain, "wConceptAlgebra" | "wConceptGeometry
 // 저장 형식 (Assessment.aiPrescriptionJson)
 // ─────────────────────────────────────────────
 
-const MixSchema = z.object({ low: z.number().int(), mid: z.number().int(), high: z.number().int() });
+const MixSchema = z.object({ LOW: z.number().int(), MID_LOW: z.number().int(), MID: z.number().int(), HIGH: z.number().int(), TOP: z.number().int() });
+
+export const WrongModeSchema = z.enum(WRONG_MODES);
 const NodeRefSchema = z.object({ id: z.string(), unitName: z.string(), gradeLevel: z.string(), domain: DomainSchema });
 
 export const PlanSchema = z.object({
@@ -59,16 +61,32 @@ export const PlanSchema = z.object({
   nCurrent: z.number().int(),
   tExpected: z.number(),
   sEffective: z.number(),
+  /** 매쓰플랫에서 누를 난이도 버튼 */
+  button: DifficultySchema,
+  /** 그 버튼의 난이도 비율(%) */
   ratio: MixSchema,
   current: MixSchema,
+  /** 복습 구간: HIGH = 결손 선수 단원 보강('중'), WRONG = 지난 시험 오답(X) 다시 풀기 */
   review: z.array(
-    MixSchema.extend({ nodeId: z.string(), unitName: z.string(), gradeLevel: z.string(), priority: z.enum(["HIGH", "NORMAL", "FORGET"]) }),
+    z.object({
+      source: z.enum(["HIGH", "WRONG"]),
+      nodeId: z.string(),
+      unitName: z.string(),
+      gradeLevel: z.string(),
+      mix: MixSchema,
+      questionNums: z.array(z.number().int()),
+    }),
   ),
+  /** 오답을 같은 문제로 낼지 쌍둥이 문제로 낼지 */
+  wrongMode: WrongModeSchema,
+  /** 숙제: 지난 시험 T·C 문항, 칸이 모자라 못 넣은 X 문항 (번호) */
+  homework: z.object({ timeOut: z.array(z.number().int()), calcError: z.array(z.number().int()), overflowWrong: z.array(z.number().int()) }),
 });
 export type Plan = z.infer<typeof PlanSchema>;
 
 export const PrescriptionSchema = z.object({
-  version: z.literal(1),
+  /** 2: 난이도 5단계·오답지 복습 (2026-12-15). 1(3단계 난이도) 처방전은 읽지 않는다 → [처방전 다시 생성] */
+  version: z.literal(2),
   source: z.enum(["AI", "FALLBACK"]),
   model: z.string().nullable(),
   aiError: z.string().nullable(),
@@ -242,6 +260,8 @@ export type ResolveOptions = {
   needsConceptExplanation?: boolean;
   /** 선생님이 해소를 확정할 약점 항목 (생략하면 엔진 판단 그대로) */
   resolveIds?: string[];
+  /** 오답 출제 방식 (생략하면 같은 문제) */
+  wrongMode?: WrongMode;
 };
 
 export async function resolveNext(ctx: PrescriptionContext, decision: Decision, opts: ResolveOptions = {}) {
@@ -273,29 +293,25 @@ export async function resolveNext(ctx: PrescriptionContext, decision: Decision, 
   const progressNode = await getNode(progressId);
   const testDomain = DomainSchema.parse(testNode.domain);
 
-  // 복습 후보: 같은 영역의 HIGH 약점 → NORMAL 약점(조건부 진급이면 현 단원 포함) → 망각곡선 → (기록 없으면) 직전 단원
-  const prev = await prisma.curriculumNode.findFirst({
-    where: { domain: testNode.domain, orderIndex: { lt: testNode.orderIndex, gt: 0 } },
-    orderBy: { orderIndex: "desc" },
-    select: nodeSelect,
-  });
-  if (prev) nodeById.set(prev.id, prev);
   // 해소 예정 항목은 빼고, 맨 뒤로 갈 항목(해소를 선생님이 보류한 항목 포함)은 같은 우선순위의 뒤로 보낸다
   const applied = applyPendingWeakness(ctx.weakness, ctx.pendingWeakness, opts.resolveIds);
   const resolveIds = new Set(applied.resolveIds);
-  const ordered = applied.ordered;
-  const weaknessInput = ordered.map((w) => ({ nodeId: w.nodeId, priority: w.priority === "HIGH" ? ("HIGH" as const) : ("NORMAL" as const), domain: w.node.domain, orderIndex: w.node.orderIndex }));
-  if (tr.weaknessNodeId) {
-    const weakNode = await getNode(tr.weaknessNodeId);
-    weaknessInput.push({ nodeId: weakNode.id, priority: "NORMAL", domain: weakNode.domain, orderIndex: weakNode.orderIndex });
-  }
-  const { candidates, weakness: weaknessFlags } = reviewSources({
+  // 복습 = 결손 선수 단원(HIGH) 보강 + 방금 채점한 시험의 오답(X) (2026-12-15 결정). NORMAL 약점·망각곡선은 복습에 쓰지 않는다.
+  const highUnits = highReviewUnits({
     testNode,
-    weakness: weaknessInput,
-    masteries: ctx.masteries.map((m) => ({ nodeId: m.nodeId, mastery: m.masteryScore, lastTestedAt: m.lastTestedAt, domain: m.node.domain, orderIndex: m.node.orderIndex })),
-    prevNodeId: prev?.id ?? null,
-    now: new Date(),
+    weakness: applied.ordered.map((w) => ({
+      nodeId: w.nodeId,
+      priority: w.priority === "HIGH" ? ("HIGH" as const) : ("NORMAL" as const),
+      domain: w.node.domain,
+      orderIndex: w.node.orderIndex,
+    })),
   });
+  const previous = ctx.assessment.questions.map((q) => ({
+    questionNum: q.questionNum,
+    nodeId: q.nodeId,
+    difficulty: DifficultySchema.parse(q.difficulty),
+    status: QuestionStatusSchema.parse(q.status),
+  }));
 
   const s = ctx.student;
   const minutes = opts.minutes ?? solvingMinutes(s.classMinutes, opts.needsConceptExplanation ?? false);
@@ -305,8 +321,8 @@ export async function resolveNext(ctx: PrescriptionContext, decision: Decision, 
     wSpeed: s.wSpeed,
     wConcept: s[CONCEPT_FIELD[testDomain]],
     wStamina: s.wStamina,
-    candidates,
-    weakness: weaknessFlags,
+    highUnits,
+    previous,
     nCoreOverride: opts.nCoreOverride,
   });
 
@@ -317,6 +333,7 @@ export async function resolveNext(ctx: PrescriptionContext, decision: Decision, 
     nCurrent: p.nCurrent,
     tExpected: p.tExpected,
     sEffective: p.sEffective,
+    button: p.button,
     ratio: p.ratio,
     current: p.current,
     review: await Promise.all(
@@ -325,6 +342,8 @@ export async function resolveNext(ctx: PrescriptionContext, decision: Decision, 
         return { ...r, unitName: n.unitName, gradeLevel: n.gradeLevel };
       }),
     ),
+    wrongMode: opts.wrongMode ?? "SAME",
+    homework: p.homework,
   };
 
   return {
@@ -402,7 +421,7 @@ export function fallbackGuide(ctx: PrescriptionContext, decision: Decision, snap
     );
   }
   if (decision === "ADVANCE") lines.push(`다음 단원 ${ctx.nextNode?.unitName ?? ctx.trackNode.unitName} 도입 설명 후 시험을 진행하세요.`);
-  if (decision === "CONDITIONAL") lines.push(`${ctx.trackNode.unitName}은 약점 대기열에 넣어 이후 복습 구간에서 계속 다룹니다.`);
+  if (decision === "CONDITIONAL") lines.push(`${ctx.trackNode.unitName}은 약점 대기열(NORMAL)에 남겨 두고, 이번 오답은 다음 시험 오답지로 다시 풉니다.`);
   if (decision === "DOWNGRADE") lines.push(`선수 단원 ${ctx.downgradeNode?.unitName ?? ""}의 핵심 개념을 1:1로 다시 설명한 뒤 시험을 보게 하세요.`);
   if (focus === "SPEED") lines.push(`시간 부족(T)이 많았습니다. 다음 시험은 문항마다 표준 풀이 시간을 의식하도록 타이머를 보여 주세요.`);
   if (focus === "CARELESS") lines.push(`계산 실수(C) 비율이 높습니다. 부호·조건 검산 습관을 1:1로 점검해 주세요.`);
@@ -437,7 +456,7 @@ const SYSTEM_PROMPT = `당신은 중학교 수학 학원 선생님을 돕는 수
 
 규칙:
 - 진도 판정과 문항 수(nCore)는 수식 엔진이 이미 계산한 값이 기준입니다. 학생 데이터나 선생님 교정 이력에 분명한 근거가 있을 때만 다른 값을 제안하고, 그 근거를 adjustmentReason에 한두 문장으로 적습니다. 엔진 값을 그대로 쓰면 adjustmentReason은 빈 문자열입니다.
-- decision은 주어진 허용 판정 중 하나, nCore는 ${N_CORE_MIN} 이상 정수입니다(상한 없음). nCore는 복습과 현 진도를 합친 시험 전체 문항 수입니다.
+- decision은 주어진 허용 판정 중 하나, nCore는 ${N_CORE_MIN} 이상 정수입니다(상한 없음). nCore는 복습과 현 진도를 합친 시험 전체 문항 수입니다. 복습은 지난 시험 오답(X)과 결손 선수 단원 보강으로 엔진이 채우고, 시간부족(T)·계산실수(C) 문항은 숙제로 돌립니다.
 - 문항 수는 학생 수업 시간 전체(1:1 개념 설명이 필요한 날은 ${CONCEPT_EXPLANATION_MINUTES}분을 뺀 시간) 동안 풀 수 있는 양으로 엔진이 계산합니다. needsConceptExplanation을 바꾸면 엔진이 풀이 시간을 다시 잡아 문항 수를 다시 계산하므로, 그 차이만을 이유로 nCore를 바꾸지 않습니다.
 - 시험 영역의 개념력만 보고, 다른 영역의 개념력은 판단에 쓰지 않습니다.
 - 선생님 교정 이력은 이 선생님이 이 학생에게 원하는 방향입니다. 같은 실수를 반복하지 않도록 반드시 반영합니다.
@@ -502,7 +521,7 @@ ${ctx.adjustments.map((w) => `- ${w.createdAt.toISOString().slice(0, 10)} ${w.ke
 ## 수식 엔진 기본 처방
 - 판정: ${engine.decision} (${DECISION_LABEL[engine.decision]}) — ${engine.reason}
 - 허용 판정: ${allowedDecisions(ctx).join(", ")}
-- 다음 시험 문항 수 nCore: ${engine.nCore} (복습 ${engine.plan.nReview} + 현 진도 ${engine.plan.nCurrent}, 풀이 ${engine.plan.minutes}분 = 수업 ${s.classMinutes}분${engine.plan.minutes < s.classMinutes ? ` − 개념 설명 ${CONCEPT_EXPLANATION_MINUTES}분` : ""}, 문항당 예상 ${Math.round(engine.plan.tExpected)}초)
+- 다음 시험 문항 수 nCore: ${engine.nCore} (복습 ${engine.plan.nReview} = 결손 선수 단원 보강 + 지난 시험 오답 다시 풀기, 현 진도 ${engine.plan.nCurrent} = 매쓰플랫 '${DIFFICULTY_LABEL[engine.plan.button]}' 버튼, 풀이 ${engine.plan.minutes}분 = 수업 ${s.classMinutes}분${engine.plan.minutes < s.classMinutes ? ` − 개념 설명 ${CONCEPT_EXPLANATION_MINUTES}분` : ""}, 문항당 예상 ${Math.round(engine.plan.tExpected)}초)
 
 위 정보를 바탕으로 처방 JSON을 작성하세요.`;
 }
@@ -543,7 +562,7 @@ export async function generatePrescription(assessmentId: string): Promise<Prescr
   const engGuide = fallbackGuide(ctx, eng.decision, ctx.snapshot);
   const engNext = await resolveNext(ctx, eng.decision, { needsConceptExplanation: engGuide.needsConceptExplanation });
   const base = {
-    version: 1 as const,
+    version: 2 as const,
     generatedAt: new Date().toISOString(),
     trackDomain: DomainSchema.parse(ctx.trackNode.domain),
     score: ctx.score,

@@ -109,6 +109,8 @@ async function Approval({ assessmentId, rx }: { assessmentId: string; rx: NonNul
         classMinutes: ctx.student.classMinutes,
         nCore: rx.plan.nCore,
         resolve: rx.weaknessUpdate.resolve,
+        wrongMode: rx.plan.wrongMode,
+        wrongCount: rx.plan.review.filter((r) => r.source === "WRONG").length,
       }}
       allowed={allowed}
       suggestions={suggestions}

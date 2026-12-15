@@ -2,10 +2,10 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
-import { getAssessmentSetup, getCurriculumOptions } from "@/lib/queries";
+import { getAssessmentSetup, getCurriculumOptions, getLatestGradedQuestions } from "@/lib/queries";
 import { AssessmentCreateForm, type EngineInputs } from "./assessment-create-form";
-import { DOMAINS, type Domain } from "@/lib/domain";
-import { reviewSources } from "@/lib/engine/prescribe";
+import { DOMAINS, DifficultySchema, QuestionStatusSchema, type Domain } from "@/lib/domain";
+import { highReviewUnits } from "@/lib/engine/prescribe";
 
 export default function NewAssessmentPage(props: PageProps<"/assessments/new">) {
   return (
@@ -23,35 +23,32 @@ async function Setup({ searchParams }: { searchParams: PageProps<"/assessments/n
   const [student, options] = await Promise.all([getAssessmentSetup(studentId), getCurriculumOptions()]);
   if (!student) notFound();
 
-  // §3.3·§3.7 엔진 입력: 영역별 k_unit·가중치·복습 후보 (처방전과 같은 reviewSources 규칙)
+  // §3.3·§3.7 엔진 입력: 영역별 k_unit·가중치, 결손 선수 단원(HIGH) 보강, 그 영역 가장 최근 시험의 오답 (처방전과 같은 규칙)
   const NODE_KEY = { ALGEBRA: "algebraNode", GEOMETRY: "geometryNode", STATISTICS: "statisticsNode" } as const;
   const CONCEPT = { ALGEBRA: "wConceptAlgebra", GEOMETRY: "wConceptGeometry", STATISTICS: "wConceptStatistics" } as const;
-  const now = new Date();
+  // 오답지: 그 영역에서 가장 최근에 채점한 시험의 문항 (다른 영역 오답은 넣지 않는다, §3.1)
+  const latest = await Promise.all(DOMAINS.map((d) => getLatestGradedQuestions(student.id, d)));
+  const previousOf = (d: Domain) =>
+    latest[DOMAINS.indexOf(d)].map((q) => ({
+      questionNum: q.questionNum,
+      nodeId: q.nodeId,
+      difficulty: DifficultySchema.parse(q.difficulty),
+      status: QuestionStatusSchema.parse(q.status),
+    }));
   const engine: Partial<Record<Domain, EngineInputs>> = {};
   for (const d of DOMAINS) {
     const node = student[NODE_KEY[d]];
     if (!node) continue;
-    const prev = [...options[d]].reverse().find((o) => o.orderIndex < node.orderIndex);
-    const { candidates, weakness } = reviewSources({
-      testNode: { id: node.id, domain: d, orderIndex: node.orderIndex },
-      weakness: student.weaknessQueue.map((w) => ({ nodeId: w.nodeId, priority: w.priority === "HIGH" ? "HIGH" : "NORMAL", domain: w.node.domain, orderIndex: w.node.orderIndex })),
-      masteries: student.nodeMasteries.map((m) => ({
-        nodeId: m.nodeId,
-        mastery: m.masteryScore,
-        lastTestedAt: m.lastTestedAt,
-        domain: m.node.domain,
-        orderIndex: m.node.orderIndex,
-      })),
-      prevNodeId: prev?.id ?? null,
-      now,
-    });
     engine[d] = {
       kUnit: node.timeMultiplier,
       wSpeed: student.wSpeed,
       wConcept: student[CONCEPT[d]],
       wStamina: student.wStamina,
-      candidates,
-      weakness,
+      highUnits: highReviewUnits({
+        testNode: { id: node.id, domain: d, orderIndex: node.orderIndex },
+        weakness: student.weaknessQueue.map((w) => ({ nodeId: w.nodeId, priority: w.priority === "HIGH" ? "HIGH" : "NORMAL", domain: w.node.domain, orderIndex: w.node.orderIndex })),
+      }),
+      previous: previousOf(d),
     };
   }
 

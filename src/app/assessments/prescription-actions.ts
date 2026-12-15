@@ -20,6 +20,7 @@ import {
   parsePrescription,
   resolveNext,
   savePrescription,
+  WrongModeSchema,
   type Prescription,
 } from "@/lib/prescription";
 
@@ -155,9 +156,13 @@ async function commit(
 /** [승인] — AI(또는 폴백) 처방 그대로 확정 */
 export async function approvePrescription(_prev: FormState, formData: FormData): Promise<FormState> {
   const id = String(formData.get("assessmentId") ?? "");
+  const wrongMode = WrongModeSchema.safeParse(formData.get("wrongMode"));
+  if (!wrongMode.success) return { message: "오답 출제 방식을 골라 주세요." };
   const p = await pendingAssessment(id);
   if ("error" in p) return { message: p.error };
-  const nextId = await commit(id, "APPROVED", p.rx, p.rx, null, null);
+  // 오답 출제 방식은 문항 수·구성에 영향이 없어 [승인]에서도 고를 수 있다 (매쓰플랫 오답 학습지를 만드는 방법만 다르다)
+  const final: Prescription = { ...p.rx, plan: { ...p.rx.plan, wrongMode: wrongMode.data } };
+  const nextId = await commit(id, "APPROVED", p.rx, final, null, null);
   if (!nextId) return { message: "이미 승인·수정이 끝난 처방전입니다." };
   redirect(`/students/${p.a.studentId}?approved=${nextId}`);
 }
@@ -176,6 +181,7 @@ const ModifySchema = z.object({
   note: z.string().trim().min(1, "수정 이유를 한 줄 남겨 주세요. 다음 AI 처방에 반영됩니다.").max(200, "200자 이하로 적어 주세요."),
   /** 해소를 확정할 약점 항목 (처방전의 해소 예정 목록 중 체크한 것) */
   resolveIds: z.array(z.string()),
+  wrongMode: WrongModeSchema,
 });
 
 /** [수정] — 진도 판정·시험 단원·개념 설명·시간·문항 수를 고치고 한 줄 메모를 남긴다 (다음 AI 호출에 주입) */
@@ -189,6 +195,7 @@ export async function modifyPrescription(_prev: FormState, formData: FormData): 
     nCore: String(formData.get("nCore") ?? ""),
     note: String(formData.get("note") ?? ""),
     resolveIds: formData.getAll("resolveIds").map(String),
+    wrongMode: formData.get("wrongMode"),
   });
   if (!parsed.success) return { message: "입력값을 확인해 주세요.", fieldErrors: zodFieldErrors(parsed.error) };
   const input = parsed.data;
@@ -211,6 +218,7 @@ export async function modifyPrescription(_prev: FormState, formData: FormData): 
     needsConceptExplanation: input.needsConceptExplanation,
     nCoreOverride: input.nCore,
     resolveIds: input.resolveIds,
+    wrongMode: input.wrongMode,
   });
   // 판정이 바뀌면 기존 가이드(원래 판정 기준)는 맞지 않으므로 새 판정의 규칙 기반 가이드로 바꾼다. 선생님 메모는 항상 맨 앞에.
   const decisionChanged = input.decision !== rx.decision;
@@ -233,6 +241,7 @@ export async function modifyPrescription(_prev: FormState, formData: FormData): 
     minutes: x.plan.minutes,
     nCore: x.plan.nCore,
     resolvedWeakness: x.weaknessUpdate.resolve.map((w) => w.unitName).join(", ") || "없음",
+    wrongMode: x.plan.wrongMode,
   });
   const before = summary(rx);
   const after = summary(final);

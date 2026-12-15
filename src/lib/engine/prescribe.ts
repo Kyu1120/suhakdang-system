@@ -1,20 +1,34 @@
-import { CONCEPT_EXPLANATION_MINUTES, N_CORE_MIN } from "../domain";
+import { CONCEPT_EXPLANATION_MINUTES, DIFFICULTIES, DIFFICULTY_SECONDS, MATHFLAT_BUTTON_RATIO, N_CORE_MIN, type Difficulty, type QuestionStatus } from "../domain";
 
 /**
- * 출제 처방(동적 문항 수·복습/현 진도 구성)과 진도 판정 (CLAUDE.md §3.3, §3.5, §3.7)
+ * 출제 처방(동적 문항 수·오답 복습/현 진도 구성)과 진도 판정 (CLAUDE.md §3.3, §3.5, §3.7)
  * DB·UI와 분리된 순수 함수.
  */
 
 const r9 = (x: number) => Math.round(x * 1e9) / 1e9;
 
-export type Mix = { low: number; mid: number; high: number };
+/** 난이도 5단계별 문항 수 (또는 비율 %) */
+export type Mix = Record<Difficulty, number>;
 
-/** 하·중·상 비율 (합 9). 개념력 < 0.4 → 3:5:1, 0.4~0.7 → 2:5:2, > 0.7 → 1:5:3 */
-export function difficultyRatio(conceptWeight: number): Mix {
+export const emptyMix = (): Mix => ({ LOW: 0, MID_LOW: 0, MID: 0, HIGH: 0, TOP: 0 });
+export const mixTotal = (m: Mix) => DIFFICULTIES.reduce((s, d) => s + m[d], 0);
+
+/**
+ * 시험 영역 개념력으로 누를 매쓰플랫 난이도 버튼 (2026-12-15 결정)
+ * 0.25 미만 하 / 0.25 이상 0.4 미만 중하 / 0.4 이상 0.7 이하 중 / 0.7 초과 0.85 이하 상 / 0.85 초과 최상
+ */
+export function mathflatButton(conceptWeight: number): Difficulty {
   const w = r9(conceptWeight);
-  if (w < 0.4) return { low: 3, mid: 5, high: 1 };
-  if (w <= 0.7) return { low: 2, mid: 5, high: 2 };
-  return { low: 1, mid: 5, high: 3 };
+  if (w < 0.25) return "LOW";
+  if (w < 0.4) return "MID_LOW";
+  if (w <= 0.7) return "MID";
+  if (w <= 0.85) return "HIGH";
+  return "TOP";
+}
+
+/** 난이도 비율 P(%) = 그 버튼의 매쓰플랫 기본 비율 */
+export function difficultyRatio(conceptWeight: number): Mix {
+  return { ...MATHFLAT_BUTTON_RATIO[mathflatButton(conceptWeight)] };
 }
 
 export type NCoreInput = {
@@ -26,6 +40,9 @@ export type NCoreInput = {
 };
 
 export type NCoreResult = {
+  /** 누를 매쓰플랫 난이도 버튼 */
+  button: Difficulty;
+  /** 난이도 비율(%) */
   ratio: Mix;
   sEffective: number;
   /** 문항당 예상 소요 시간(초) */
@@ -35,17 +52,19 @@ export type NCoreResult = {
   nCore: number;
 };
 
-/** §3.3 핵심 문항 수 N_core */
+/** §3.3 문항 수 N_core (t_expected = k × Σ P_d × 표준 시간_d / S_effective) */
 export function computeNCore(i: NCoreInput): NCoreResult {
+  const button = mathflatButton(i.wConcept);
   const ratio = difficultyRatio(i.wConcept);
   const sEffective = 0.6 * i.wSpeed + 0.4 * i.wConcept;
-  const tExpected = (i.kUnit * (60 * ratio.low + 120 * ratio.mid + 210 * ratio.high)) / 9 / sEffective;
+  const perQuestion = DIFFICULTIES.reduce((s, d) => s + (ratio[d] / 100) * DIFFICULTY_SECONDS[d], 0);
+  const tExpected = (i.kUnit * perQuestion) / sEffective;
   const raw = ((i.minutes * 60) / tExpected) * (0.7 + 0.3 * i.wStamina);
   // 정확히 x.5인 값이 부동소수 오차로 x.4999…가 되어 내림되지 않도록 r9로 정리한 뒤 반올림한다
-  return { ratio, sEffective, tExpected, raw, nCore: clampCore(Math.round(r9(raw))) };
+  return { button, ratio, sEffective, tExpected, raw, nCore: clampCore(Math.round(r9(raw))) };
 }
 
-/** 핵심 문항 수: 반올림 후 최소 5문항 (상한 없음, 2026-12-15 결정) */
+/** 문항 수: 반올림 후 최소 5문항 (상한 없음, 2026-12-15 결정) */
 export function clampCore(n: number) {
   return Math.max(N_CORE_MIN, Math.round(r9(n)));
 }
@@ -60,112 +79,65 @@ export function solvingMinutes(classMinutes: number, needsConceptExplanation: bo
 /** 현 진도 최소 문항 수 (복습이 현 진도를 잠식하지 않도록) */
 export const MIN_CURRENT = 3;
 
-/** 복습/현 진도 분할: 약점 있으면 30%, 없으면 20%. HIGH 약점이 있으면 최소 3문항 (현 진도 3문항 보장) */
-export function splitCore(nCore: number, weakness: { any: boolean; high: boolean }) {
-  let nReview = Math.round(r9(nCore * (weakness.any ? 0.3 : 0.2)));
-  if (weakness.high) nReview = Math.max(nReview, 3);
-  nReview = Math.max(0, Math.min(nReview, nCore - MIN_CURRENT));
-  return { nReview, nCurrent: nCore - nReview };
-}
-
-/** 하 = round(N × P_low), 상 = round(N × P_high), 중 = 나머지 */
+/**
+ * 현 진도 난이도 배분: 최대 나머지 방식. 각 난이도 n × P%를 내림한 뒤, 남은 문항을 소수부가 큰 난이도부터 1개씩 준다.
+ * 소수부가 같으면 쉬운 난이도부터. 합은 항상 n이다.
+ */
 export function distributeMix(n: number, ratio: Mix): Mix {
-  const low = Math.round(r9((n * ratio.low) / 9));
-  const high = Math.round(r9((n * ratio.high) / 9));
-  const mid = n - low - high;
-  if (mid < 0) return { low: Math.max(0, low + mid), mid: 0, high };
-  return { low, mid, high };
+  const exact = DIFFICULTIES.map((d) => ({ d, v: r9((n * ratio[d]) / 100) }));
+  const out = emptyMix();
+  for (const { d, v } of exact) out[d] = Math.floor(v);
+  let left = n - mixTotal(out);
+  const order = exact
+    .map((x, i) => ({ ...x, frac: r9(x.v - Math.floor(x.v)), i }))
+    .sort((a, b) => b.frac - a.frac || a.i - b.i);
+  for (let k = 0; left > 0 && k < order.length; k++, left--) out[order[k].d] += 1;
+  return out;
 }
 
-export type ReviewCandidate = { nodeId: string; priority: "HIGH" | "NORMAL" | "FORGET" };
-export type ReviewRow = { nodeId: string; low: number; mid: number; high: number; priority: ReviewCandidate["priority"] };
-
+/** 선생님이 결손 체크한 선수 단원(HIGH 약점) 보강: 단원당 3문항, 최대 3단원, 모두 '중' (§3.4) */
 export const MAX_REVIEW_UNITS = 3;
 export const HIGH_REVIEW_QUOTA = 3;
 
-/**
- * 복습 문항 배정 (전부 '중'): HIGH 약점 단원에 먼저 최대 3문항씩, 나머지는 HIGH가 아닌 후보에 앞에서부터 1문항씩 순환.
- * HIGH 단원은 3문항을 넘기지 않는다. 받을 후보가 없으면 남은 문항(leftover)을 돌려준다 → 현 진도로 넘긴다.
- */
-export function allocateReview(nReview: number, candidates: ReviewCandidate[]): { rows: ReviewRow[]; leftover: number } {
-  // 같은 단원이 여러 우선순위로 들어오면 가장 높은 우선순위(HIGH > NORMAL > FORGET) 하나만 남긴다
-  const rank = { HIGH: 0, NORMAL: 1, FORGET: 2 } as const;
-  const best = new Map<string, ReviewCandidate>();
-  for (const c of candidates) {
-    const prev = best.get(c.nodeId);
-    if (!prev || rank[c.priority] < rank[prev.priority]) best.set(c.nodeId, c);
-  }
-  const unique = [...best.values()].sort((a, b) => rank[a.priority] - rank[b.priority]);
-  const counts = new Map<string, number>();
-  const rows: ReviewCandidate[] = [];
-  let remaining = nReview;
-
-  for (const c of unique.filter((c) => c.priority === "HIGH")) {
-    if (remaining <= 0 || rows.length >= MAX_REVIEW_UNITS) break;
-    const take = Math.min(HIGH_REVIEW_QUOTA, remaining);
-    rows.push(c);
-    counts.set(c.nodeId, take);
-    remaining -= take;
-  }
-
-  if (remaining > 0) {
-    const others = unique.filter((c) => c.priority !== "HIGH").slice(0, MAX_REVIEW_UNITS - rows.length);
-    rows.push(...others);
-    for (let i = 0; remaining > 0 && others.length > 0; i++, remaining--) {
-      const c = others[i % others.length];
-      counts.set(c.nodeId, (counts.get(c.nodeId) ?? 0) + 1);
-    }
-  }
-
-  return {
-    rows: rows.filter((c) => (counts.get(c.nodeId) ?? 0) > 0).map((c) => ({ nodeId: c.nodeId, priority: c.priority, low: 0, mid: counts.get(c.nodeId)!, high: 0 })),
-    leftover: remaining,
-  };
-}
-
-/** 망각곡선 점수 = 경과일 × (1 − 숙련도). 높은 순 정렬 (동점은 입력 순서 유지) */
-export function forgettingOrder<T extends { mastery: number; lastTestedAt: Date }>(items: T[], now: Date): T[] {
-  const score = (x: T) => ((now.getTime() - x.lastTestedAt.getTime()) / 86_400_000) * (1 - x.mastery);
-  return [...items].sort((a, b) => score(b) - score(a));
-}
-
-export type ReviewSourceInput = {
+export type HighUnitInput = {
   /** 다음 시험의 현 진도 구간 단원 */
   testNode: { id: string; domain: string; orderIndex: number };
-  /** 미해결 약점 대기열 (조건부 진급으로 새로 등록될 단원도 NORMAL로 포함) */
+  /** 미해결 약점 대기열 (대기열 순서) */
   weakness: { nodeId: string; priority: "HIGH" | "NORMAL"; domain: string; orderIndex: number }[];
-  /** 학생의 단원 숙련도 기록 */
-  masteries: { nodeId: string; mastery: number; lastTestedAt: Date; domain: string; orderIndex: number }[];
-  /** 같은 트랙에서 시험 단원 바로 앞 단원 (없으면 null) */
-  prevNodeId: string | null;
-  now: Date;
 };
 
 /**
- * 복습 후보와 약점 플래그 (§3.7, 2026-12-15 결정):
- * - 약점은 시험 단원과 같은 영역이고 시험 단원보다 앞선 단원만 넣는다 (§3.1). 시험 단원 자신·뒤 단원의 약점은 빼고, 30%·HIGH 판단에도 세지 않는다.
- * - 그다음 같은 영역·시험 단원보다 앞선 단원의 망각곡선 순서. 숙련도 기록이 하나도 없으면 같은 트랙의 직전 단원.
+ * 보강할 HIGH 선수 단원 (2026-12-15 결정): 시험 단원과 같은 영역이고 그보다 앞선 단원의 HIGH 약점만, 대기열 순서대로.
+ * 시험 단원 자신(하향 복습)·뒤 단원·다른 영역·시드에서 빠진 단원(orderIndex ≤ 0)은 뺀다. NORMAL 약점과 망각곡선은 복습에 쓰지 않는다.
  */
-export function reviewSources(input: ReviewSourceInput): { candidates: ReviewCandidate[]; weakness: { any: boolean; high: boolean } } {
+export function highReviewUnits(input: HighUnitInput): string[] {
   const { testNode } = input;
-  // orderIndex ≤ 0 은 시드에서 빠진(현 커리큘럼에 없는) 단원
-  const before = (x: { domain: string; orderIndex: number; nodeId: string }) =>
-    x.domain === testNode.domain && x.orderIndex > 0 && x.orderIndex < testNode.orderIndex && x.nodeId !== testNode.id;
-  const weak = input.weakness.filter(before);
-  const candidates: ReviewCandidate[] = [
-    ...weak.filter((w) => w.priority === "HIGH").map((w) => ({ nodeId: w.nodeId, priority: "HIGH" as const })),
-    ...weak.filter((w) => w.priority === "NORMAL").map((w) => ({ nodeId: w.nodeId, priority: "NORMAL" as const })),
-  ];
-  const forgetting = forgettingOrder(
-    input.masteries.filter(before),
-    input.now,
-  );
-  candidates.push(...forgetting.map((f) => ({ nodeId: f.nodeId, priority: "FORGET" as const })));
-  if (forgetting.length === 0 && input.prevNodeId && input.prevNodeId !== testNode.id) {
-    candidates.push({ nodeId: input.prevNodeId, priority: "FORGET" });
-  }
-  return { candidates, weakness: { any: weak.length > 0, high: weak.some((w) => w.priority === "HIGH") } };
+  const ids = input.weakness
+    .filter((w) => w.priority === "HIGH" && w.domain === testNode.domain && w.orderIndex > 0 && w.orderIndex < testNode.orderIndex && w.nodeId !== testNode.id)
+    .map((w) => w.nodeId);
+  return [...new Set(ids)];
 }
+
+/** 방금 채점한 시험의 문항 (오답지·숙제 계산용) */
+export type PreviousQuestion = { questionNum: number; nodeId: string; difficulty: Difficulty; status: QuestionStatus };
+
+export type ReviewRow = {
+  /** HIGH: 결손 선수 단원 보강 / WRONG: 지난 시험 오답(X) 다시 풀기 (같은 문제 또는 쌍둥이) */
+  source: "HIGH" | "WRONG";
+  nodeId: string;
+  mix: Mix;
+  /** WRONG이면 지난 시험의 문항 번호 (한 줄에 한 문항) */
+  questionNums: number[];
+};
+
+export type Homework = {
+  /** 지난 시험 시간부족(T) 문항 번호 */
+  timeOut: number[];
+  /** 지난 시험 계산실수(C) 문항 번호 */
+  calcError: number[];
+  /** 이번 시험에 넣지 않은 오답(X) 문항 번호: 복습 칸이 모자랐거나, 이번 HIGH 보강 단원과 겹친 문항 */
+  overflowWrong: number[];
+};
 
 export type TestPlan = NCoreResult & {
   minutes: number;
@@ -173,15 +145,42 @@ export type TestPlan = NCoreResult & {
   nCurrent: number;
   review: ReviewRow[];
   current: Mix;
+  homework: Homework;
 };
 
-/** 다음 시험 구성 전체 (복습 + 현 진도, 버퍼 없음 — 2026-12-15 결정) (nCoreOverride: AI·선생님이 조정한 N_core) */
-export function planTest(input: NCoreInput & { candidates: ReviewCandidate[]; weakness: { any: boolean; high: boolean }; nCoreOverride?: number }): TestPlan {
+/**
+ * 다음 시험 구성 (2026-12-15 결정: 복습 = 결손 선수 단원 보강 + 지난 시험 오답지, 버퍼 없음)
+ * 1. 복습 칸 = N_core − 3 (현 진도 최소 3문항 보장)
+ * 2. HIGH 선수 단원에 대기열 순서로 단원당 최대 3문항('중'), 최대 3단원. 칸이 모자라 빠진 단원은 대기열에 남는다.
+ * 3. 남은 칸에 지난 시험 오답(X)을 번호 순으로 한 문항씩 넣는다(원래 단원·난이도 그대로, 복습·현 진도 구간 모두).
+ *    이번 HIGH 보강 단원의 X는 겹치므로 빼고, 넘친 X와 함께 숙제로 돌린다. 하향 복습 시험에도 똑같이 적용한다.
+ * 4. 지난 시험 T·C는 숙제다. 현 진도 = N_core − 복습, 버튼 비율로 배분.
+ */
+export function planTest(input: NCoreInput & { highUnits: string[]; previous: PreviousQuestion[]; nCoreOverride?: number }): TestPlan {
   const base = computeNCore(input);
   const nCore = input.nCoreOverride === undefined ? base.nCore : clampCore(input.nCoreOverride);
-  const split = splitCore(nCore, input.weakness);
-  const { rows, leftover } = allocateReview(split.nReview, input.candidates);
-  const nReview = split.nReview - leftover;
+  let remaining = Math.max(0, nCore - MIN_CURRENT);
+  const review: ReviewRow[] = [];
+
+  // 같은 단원이 두 번 들어와도 한 번만 (단원 수 상한 3도 중복 없이 센다)
+  for (const nodeId of [...new Set(input.highUnits)].slice(0, MAX_REVIEW_UNITS)) {
+    const take = Math.min(HIGH_REVIEW_QUOTA, remaining);
+    if (take <= 0) break;
+    review.push({ source: "HIGH", nodeId, mix: { ...emptyMix(), MID: take }, questionNums: [] });
+    remaining -= take;
+  }
+
+  // 오답은 문항마다 한 줄, 지난 시험 번호 순 (매쓰플랫 오답 학습지 순서와 같고, 문항별 원래 난이도가 그대로 채점에 쓰인다)
+  const prev = [...input.previous].sort((a, b) => a.questionNum - b.questionNum);
+  // 이번 시험에 HIGH 보강으로 들어간 단원의 X는 보강 3문항과 겹치므로 빼서 숙제로 돌린다 (2026-12-15 결정)
+  const highNodes = new Set(review.map((r) => r.nodeId));
+  const wrong = prev.filter((q) => q.status === "WRONG" && !highNodes.has(q.nodeId));
+  const included = wrong.slice(0, remaining);
+  for (const q of included) {
+    review.push({ source: "WRONG", nodeId: q.nodeId, mix: { ...emptyMix(), [q.difficulty]: 1 }, questionNums: [q.questionNum] });
+  }
+
+  const nReview = review.reduce((s, r) => s + mixTotal(r.mix), 0);
   const nCurrent = nCore - nReview;
   return {
     ...base,
@@ -189,8 +188,15 @@ export function planTest(input: NCoreInput & { candidates: ReviewCandidate[]; we
     minutes: input.minutes,
     nReview,
     nCurrent,
-    review: rows,
+    review,
     current: distributeMix(nCurrent, base.ratio),
+    homework: {
+      timeOut: prev.filter((q) => q.status === "TIME_OUT").map((q) => q.questionNum),
+      calcError: prev.filter((q) => q.status === "CALC_ERROR").map((q) => q.questionNum),
+      overflowWrong: prev
+        .filter((q) => q.status === "WRONG" && !included.includes(q))
+        .map((q) => q.questionNum),
+    },
   };
 }
 
@@ -324,7 +330,7 @@ export function weaknessOutcome(input: {
  * 승인 때 확정할 대기열 변경을 다음 시험 구성에 미리 반영한다 (§3.7).
  * - chosenResolveIds: 선생님이 확정할 해소 항목 (생략하면 엔진 판단 그대로). 해소 예정이 아닌 id는 무시.
  * - 해소 확정 항목은 빼고, 순환 항목과 해소를 보류한 항목은 입력 순서를 지킨 채 뒤로 보낸다.
- *   (reviewSources가 HIGH → NORMAL 순으로 입력 순서대로 뽑으므로 같은 우선순위 안에서 맨 뒤가 된다)
+ *   (highReviewUnits가 HIGH를 입력 순서대로 뽑으므로 같은 우선순위 안에서 맨 뒤가 된다)
  */
 export function applyPendingWeakness<T extends { id: string }>(
   queue: T[],
