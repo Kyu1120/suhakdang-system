@@ -1,0 +1,246 @@
+"use server";
+
+import { redirect } from "next/navigation";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { buildQuestions, zodFieldErrors, type FormState } from "@/lib/assessment-input";
+import { DECISIONS, requeueTimes } from "@/lib/engine/prescribe";
+import { MINUTES_INPUT_MAX, N_CORE_INPUT_MAX, N_CORE_MIN } from "@/lib/domain";
+import {
+  CONCEPT_FIELD,
+  DECISION_LABEL,
+  NODE_FIELD,
+  RETRY_FIELD,
+  allowedDecisions,
+  currentQueueSignature,
+  laterCheckedNodeIds,
+  fallbackGuide,
+  generatePrescription,
+  loadContext,
+  parsePrescription,
+  resolveNext,
+  savePrescription,
+  type Prescription,
+} from "@/lib/prescription";
+
+// 선생님 1인 로컬 도구라 인증이 없다. 외부 배포 시 여기서 권한 검사를 추가해야 한다.
+
+async function pendingAssessment(id: string) {
+  const a = await prisma.assessment.findUnique({ where: { id }, select: { id: true, studentId: true, status: true, approvalStatus: true, aiPrescriptionJson: true, gradedAt: true } });
+  if (!a) return { error: "시험을 찾을 수 없습니다." } as const;
+  if (a.status !== "GRADED" || a.approvalStatus !== "PENDING") return { error: "이미 승인·수정이 끝난 처방전입니다." } as const;
+  const rx = parsePrescription(a.aiPrescriptionJson);
+  // 채점 뒤 처방 저장이 실패하면 이 칸에는 이 시험을 출제한 지난 처방이 남는다 → 확정할 수 없다
+  if (!rx || !a.gradedAt || new Date(rx.generatedAt) < a.gradedAt) return { error: "처방전이 없습니다. [처방전 다시 생성]을 눌러 주세요." } as const;
+  // §3.7: 처방전을 만든 뒤 다른 시험의 채점·승인으로 약점 대기열이 바뀌었으면 확정하지 않는다
+  if (rx.queueSig === undefined || rx.queueSig !== (await currentQueueSignature(a.studentId))) {
+    return { error: "처방전을 만든 뒤 약점 대기열이 바뀌었습니다. [처방전 다시 생성]을 눌러 현재 기준으로 다시 확인해 주세요." } as const;
+  }
+  // 처방전을 만든 뒤 다른 채점을 취소했으면 그 채점의 가중치로 계산한 처방이다
+  const undoneAt = (await prisma.student.findUnique({ where: { id: a.studentId }, select: { gradingUndoneAt: true } }))?.gradingUndoneAt;
+  if (undoneAt && undoneAt > new Date(rx.generatedAt)) {
+    return { error: "처방전을 만든 뒤 다른 시험의 채점을 취소했습니다. [처방전 다시 생성]을 눌러 현재 가중치로 다시 확인해 주세요." } as const;
+  }
+  // 처방전을 만든 뒤 가중치를 보정했으면 문항 수·판정 근거가 바뀌었으므로 낡은 처방이다
+  if ((await prisma.weightAdjustment.count({ where: { studentId: a.studentId, createdAt: { gt: new Date(rx.generatedAt) } } })) > 0) {
+    return { error: "처방전을 만든 뒤 가중치를 보정했습니다. [처방전 다시 생성]을 눌러 보정한 값으로 다시 확인해 주세요." } as const;
+  }
+  // 이미 HIGH인 단원이 다른 시험에서 다시 결손 체크되면 서명은 그대로지만, 나중 관찰이 이기므로 이 처방의 해소·순환은 낡았다
+  const touched = new Set(rx.weaknessUpdate.resolve.map((w) => w.nodeId));
+  if (rx.weaknessUpdate.requeue.length) {
+    const rows = await prisma.weaknessQueue.findMany({ where: { id: { in: rx.weaknessUpdate.requeue } }, select: { nodeId: true } });
+    rows.forEach((r) => touched.add(r.nodeId));
+  }
+  if (touched.size && (await laterCheckedNodeIds(a.studentId, a.id, a.gradedAt)).some((n) => touched.has(n))) {
+    return { error: "처방전을 만든 뒤 다른 시험에서 결손 체크된 단원이 있습니다. [처방전 다시 생성]을 눌러 현재 기준으로 다시 확인해 주세요." } as const;
+  }
+  return { a, rx } as const;
+}
+
+/** 처방전 다시 생성 (AI 재호출, 승인 전에만) */
+export async function regeneratePrescription(_prev: FormState, formData: FormData): Promise<FormState> {
+  const id = String(formData.get("assessmentId") ?? "");
+  const a = await prisma.assessment.findUnique({ where: { id }, select: { status: true, approvalStatus: true } });
+  if (!a) return { message: "시험을 찾을 수 없습니다." };
+  if (a.status !== "GRADED" || a.approvalStatus !== "PENDING") return { message: "이미 승인·수정이 끝난 처방전입니다." };
+  try {
+    await savePrescription(id, await generatePrescription(id));
+  } catch (e) {
+    return { message: e instanceof Error ? e.message : "처방전을 만들지 못했습니다." };
+  }
+  redirect(`/assessments/${id}/result?regenerated=1`);
+}
+
+/**
+ * 확정: 진도 포인터·체류 횟수 갱신, 조건부 진급 약점 등록, 다음 시험 세션 생성, 선생님 피드백 누적.
+ * 동시 클릭 방지를 위해 GRADED·PENDING 상태일 때만 CLOSED로 바꾼다.
+ */
+async function commit(
+  assessmentId: string,
+  mode: "APPROVED" | "MODIFIED",
+  original: Prescription,
+  final: Prescription,
+  note: string | null,
+  diff: Record<string, unknown> | null,
+) {
+  const a = await prisma.assessment.findUniqueOrThrow({ where: { id: assessmentId }, include: { student: true } });
+  const s = a.student;
+  const testTarget = final.transition.testTargetNode;
+  const plan = final.plan;
+  const questions = buildQuestions({ review: plan.review, current: plan.current }, testTarget.id);
+
+  return prisma.$transaction(async (tx) => {
+    const claim = await tx.assessment.updateMany({
+      where: { id: a.id, status: "GRADED", approvalStatus: "PENDING" },
+      data: {
+        status: "CLOSED",
+        approvalStatus: mode,
+        teacherOverrideNote: note,
+        // 확정하면 채점 취소는 더 이상 할 수 없다
+        gradingUndo: null,
+        // 이 시험 화면에는 원래 제안을 두되, 실제 해소 확정 결과를 함께 남긴다
+        aiPrescriptionJson: JSON.stringify({ ...original, confirmedResolve: final.weaknessUpdate.resolve.map((w) => w.unitName) } satisfies Prescription),
+      },
+    });
+    if (claim.count !== 1) return null;
+
+    await tx.student.update({
+      where: { id: s.id },
+      data: {
+        [NODE_FIELD[final.trackDomain]]: final.transition.progressNode.id,
+        [RETRY_FIELD[final.trackDomain]]: final.transition.retryCountAfter,
+      },
+    });
+
+    // §3.7 약점 해소·순환 확정 (그사이 이미 해소된 항목은 건드리지 않는다)
+    const now = new Date();
+    const resolveIds = final.weaknessUpdate.resolve.map((w) => w.id);
+    if (resolveIds.length) await tx.weaknessQueue.updateMany({ where: { id: { in: resolveIds }, resolved: false }, data: { resolved: true, resolvedAt: now } });
+    // 함께 맨 뒤로 가는 항목은 대기열 순서를 지키도록 1ms씩 차이를 둔다 (미리 계산한 다음 시험 구성과 일치)
+    for (const r of requeueTimes(final.weaknessUpdate.requeue, now)) {
+      await tx.weaknessQueue.updateMany({ where: { id: r.id, resolved: false }, data: { queuedAt: r.queuedAt } });
+    }
+
+    const weakId = final.transition.weaknessNodeId;
+    if (weakId) {
+      const existing = await tx.weaknessQueue.findFirst({ where: { studentId: s.id, nodeId: weakId, resolved: false } });
+      if (!existing) await tx.weaknessQueue.create({ data: { studentId: s.id, nodeId: weakId, priority: "NORMAL", reason: "조건부 진급 이관" } });
+    }
+
+    const next = await tx.assessment.create({
+      data: {
+        studentId: s.id,
+        targetNodeId: testTarget.id,
+        domain: testTarget.domain,
+        allocatedMinutes: plan.minutes,
+        coreCount: plan.nCore,
+        reviewCount: plan.nReview,
+        currentCount: plan.nCurrent,
+        bufferCount: questions.length - plan.nCore,
+        predictedScore: s[CONCEPT_FIELD[testTarget.domain]],
+        aiPrescriptionJson: JSON.stringify(final),
+        prescriptionSource: final.source,
+        approvalStatus: mode,
+        questions: { create: questions.map((q) => ({ ...q, status: "CORRECT" })) },
+      },
+      select: { id: true },
+    });
+
+    await tx.teacherFeedback.create({
+      data: { studentId: s.id, assessmentId: a.id, action: mode, note, diffJson: diff ? JSON.stringify(diff) : null },
+    });
+    return next.id;
+  });
+}
+
+/** [승인] — AI(또는 폴백) 처방 그대로 확정 */
+export async function approvePrescription(_prev: FormState, formData: FormData): Promise<FormState> {
+  const id = String(formData.get("assessmentId") ?? "");
+  const p = await pendingAssessment(id);
+  if ("error" in p) return { message: p.error };
+  const nextId = await commit(id, "APPROVED", p.rx, p.rx, null, null);
+  if (!nextId) return { message: "이미 승인·수정이 끝난 처방전입니다." };
+  redirect(`/students/${p.a.studentId}?approved=${nextId}`);
+}
+
+const ModifySchema = z.object({
+  assessmentId: z.string().min(1),
+  decision: z.enum(DECISIONS),
+  testTargetNodeId: z.string().min(1, "다음 시험 단원을 고르세요."),
+  needsConceptExplanation: z.boolean(),
+  minutes: z.coerce.number().int("분 단위 정수").min(5, "5분 이상").max(MINUTES_INPUT_MAX, `${MINUTES_INPUT_MAX}분 이하`),
+  nCore: z
+    .string()
+    .trim()
+    .transform((v) => (v === "" ? undefined : Number(v)))
+    .pipe(z.number().int("정수로 입력하세요.").min(N_CORE_MIN, `핵심 문항은 ${N_CORE_MIN}개 이상`).max(N_CORE_INPUT_MAX, `핵심 문항은 ${N_CORE_INPUT_MAX}개 이하`).optional()),
+  note: z.string().trim().min(1, "수정 이유를 한 줄 남겨 주세요. 다음 AI 처방에 반영됩니다.").max(200, "200자 이하로 적어 주세요."),
+  /** 해소를 확정할 약점 항목 (처방전의 해소 예정 목록 중 체크한 것) */
+  resolveIds: z.array(z.string()),
+});
+
+/** [수정] — 진도 판정·시험 단원·개념 설명·시간·문항 수를 고치고 한 줄 메모를 남긴다 (다음 AI 호출에 주입) */
+export async function modifyPrescription(_prev: FormState, formData: FormData): Promise<FormState> {
+  const parsed = ModifySchema.safeParse({
+    assessmentId: formData.get("assessmentId"),
+    decision: formData.get("decision"),
+    testTargetNodeId: formData.get("testTargetNodeId"),
+    needsConceptExplanation: formData.get("needsConceptExplanation") === "on",
+    minutes: formData.get("minutes"),
+    nCore: String(formData.get("nCore") ?? ""),
+    note: String(formData.get("note") ?? ""),
+    resolveIds: formData.getAll("resolveIds").map(String),
+  });
+  if (!parsed.success) return { message: "입력값을 확인해 주세요.", fieldErrors: zodFieldErrors(parsed.error) };
+  const input = parsed.data;
+
+  const p = await pendingAssessment(input.assessmentId);
+  if ("error" in p) return { message: p.error };
+  const rx = p.rx;
+
+  const ctx = await loadContext(input.assessmentId);
+  if (!allowedDecisions(ctx).includes(input.decision)) return { message: "이 학생에게는 하향 복습할 선수 단원이 없습니다." };
+  const target = await prisma.curriculumNode.findUnique({ where: { id: input.testTargetNodeId }, select: { domain: true } });
+  if (!target) return { message: "다음 시험 단원을 다시 골라 주세요." };
+  const progressing = input.decision === "ADVANCE" || input.decision === "CONDITIONAL";
+  if (progressing && target.domain !== rx.trackDomain) return { message: "진급이면 다음 시험 단원은 같은 영역 트랙 안에서 골라야 합니다." };
+
+  if (input.resolveIds.some((id) => !ctx.pendingWeakness.resolve.includes(id))) return { message: "해소할 약점 단원 값이 올바르지 않습니다. 처방전을 다시 생성해 주세요." };
+  const next = await resolveNext(ctx, input.decision, {
+    testTargetNodeId: input.testTargetNodeId,
+    minutes: input.minutes,
+    needsConceptExplanation: input.needsConceptExplanation,
+    nCoreOverride: input.nCore,
+    resolveIds: input.resolveIds,
+  });
+  // 판정이 바뀌면 기존 가이드(원래 판정 기준)는 맞지 않으므로 새 판정의 규칙 기반 가이드로 바꾼다. 선생님 메모는 항상 맨 앞에.
+  const decisionChanged = input.decision !== rx.decision;
+  const guide = decisionChanged ? fallbackGuide(ctx, input.decision, ctx.snapshot) : null;
+  const final: Prescription = {
+    ...rx,
+    decision: input.decision,
+    decisionReason: decisionChanged ? `선생님 수정: ${input.note}` : rx.decisionReason,
+    needsConceptExplanation: input.needsConceptExplanation,
+    remediationFocus: progressing ? "NONE" : (guide?.remediationFocus ?? rx.remediationFocus),
+    interventionGuide: `선생님 메모: ${input.note} — ${guide?.interventionGuide ?? rx.interventionGuide}`,
+    explanationPoints: guide?.explanationPoints ?? rx.explanationPoints,
+    ...next,
+  };
+
+  const summary = (x: Prescription) => ({
+    decision: DECISION_LABEL[x.decision],
+    testUnit: x.transition.testTargetNode.unitName,
+    needsConceptExplanation: x.needsConceptExplanation,
+    minutes: x.plan.minutes,
+    nCore: x.plan.nCore,
+    resolvedWeakness: x.weaknessUpdate.resolve.map((w) => w.unitName).join(", ") || "없음",
+  });
+  const before = summary(rx);
+  const after = summary(final);
+  const changed = (Object.keys(before) as (keyof typeof before)[]).filter((k) => before[k] !== after[k]);
+  const diff = { before: Object.fromEntries(changed.map((k) => [k, before[k]])), after: Object.fromEntries(changed.map((k) => [k, after[k]])) };
+
+  const nextId = await commit(input.assessmentId, "MODIFIED", rx, final, input.note, diff);
+  if (!nextId) return { message: "이미 승인·수정이 끝난 처방전입니다." };
+  redirect(`/students/${p.a.studentId}?approved=${nextId}`);
+}

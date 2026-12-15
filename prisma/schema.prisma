@@ -42,6 +42,8 @@ model Student {
   wStretch           Float @default(0.2) // 0.0 ~ 1.0
   targetMastery      Float @default(0.75) // 0.60 ~ 0.95 (선생님 설정값)
   maxRetryLimit      Int   @default(2) // 1 ~ 3 (선생님 설정값)
+  classMinutes       Int   @default(180) // 수업 시간(분). 문항 수 산출의 T_available 기준 (§3.7)
+  gradingUndoneAt    DateTime? // 마지막 채점 취소 시각 (그 전에 만든 처방전은 낡은 처방)
 
   // 학습되는 가중치마다 불확실성 지수 sigma(0.15 ~ 0.80)를 쌍으로 보관 (Cold Start = 0.80)
   sigmaConceptAlgebra    Float @default(0.8)
@@ -52,10 +54,14 @@ model Student {
   sigmaStamina           Float @default(0.8)
   sigmaStretch           Float @default(0.8)
 
-  // 급변(Shock) 감지: 영역별 예측 성취도 ±20% 이탈 연속 횟수 (2회 연속 시 sigma = 0.60)
+  // 급변(Shock) 감지: 학습 가중치별 예측 ±0.20 이탈 연속 횟수 (2회 연속 시 sigma 재상승, CLAUDE.md §3.6)
   shockStreakAlgebra    Int @default(0)
   shockStreakGeometry   Int @default(0)
   shockStreakStatistics Int @default(0)
+  shockStreakSpeed      Int @default(0)
+  shockStreakCareless   Int @default(0)
+  shockStreakStamina    Int @default(0)
+  shockStreakStretch    Int @default(0)
 
   // 초기 프로파일링 입력
   intuitionTags String? // JSON 배열: ["#계산실수잦음", "#후반집중력저하", ...]
@@ -68,25 +74,27 @@ model Student {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  assessments      Assessment[]
-  weaknessQueue    WeaknessQueue[]
-  nodeMasteries    StudentNodeMastery[]
-  teacherFeedbacks TeacherFeedback[]
+  assessments       Assessment[]
+  weaknessQueue     WeaknessQueue[]
+  nodeMasteries     StudentNodeMastery[]
+  teacherFeedbacks  TeacherFeedback[]
+  weightAdjustments WeightAdjustment[]
 }
 
 // ─────────────────────────────────────────────
 // 교육과정 단원 그래프
 // ─────────────────────────────────────────────
 model CurriculumNode {
-  id             String @id @default(cuid())
-  code           String @unique // 사람이 읽는 안정 키. 예: "M1-ALG-03" (시드 upsert 기준)
-  domain         String // "ALGEBRA" | "GEOMETRY" | "STATISTICS"
-  gradeLevel     String // 예: "중1-1", "중2-2"
-  chapterName    String // 대단원
-  unitName       String // 소단원
-  orderIndex     Int // 영역 내 진도 순서 (영역별 트랙의 순서)
-  timeMultiplier Float  @default(1.0) // k_unit: 단원별 표준 시간 보정 계수
-  rootCauseLabel String? // 채점 하단 '결손 선수 단원' 체크박스 문구. 예: "인수분해 계산 막힘"
+  id                   String  @id @default(cuid())
+  code                 String  @unique // 사람이 읽는 안정 키. 예: "M1-ALG-03" (시드 upsert 기준)
+  domain               String // "ALGEBRA" | "GEOMETRY" | "STATISTICS"
+  gradeLevel           String // 예: "중1-1", "중2-2"
+  chapterName          String // 대단원
+  unitName             String // 소단원
+  orderIndex           Int // 영역 내 진도 순서 (영역별 트랙의 순서)
+  timeMultiplier       Float   @default(1.0) // k_unit: 단원별 표준 시간 보정 계수
+  rootCauseLabel       String? // 채점 하단 '결손 선수 단원' 체크박스 문구. 예: "인수분해 계산 막힘"
+  achievementStandards String? // 2022 개정 교육과정 성취기준 코드 JSON 배열. 예: ["9수02-10"]
 
   // 선수 단원 그래프 (PRD의 prerequisiteIds JSON을 참조 무결성이 있는 자기참조 N:M 관계로 구현)
   prerequisites CurriculumNode[] @relation("Prerequisite")
@@ -121,7 +129,7 @@ model StudentNodeMastery {
 // 시험(처방 → 채점 → 분석 → 승인)
 // ─────────────────────────────────────────────
 model Assessment {
-  id           String         @id @default(cuid())
+  id           String @id @default(cuid())
   studentId    String
   targetNodeId String
   domain       String // "ALGEBRA" | "GEOMETRY" | "STATISTICS" (targetNode.domain 스냅샷)
@@ -133,7 +141,7 @@ model Assessment {
   actualMinutes    Int? // 실제 소요 시간 (분)
 
   // 3단 문항 구성 (CLAUDE.md §3.3): N_total = N_core + N_buffer, N_core = N_review + N_current
-  coreCount    Int // N_core (5 ~ 30)
+  coreCount    Int // N_core (5 이상, 상한 없음)
   reviewCount  Int // N_review
   currentCount Int // N_current
   bufferCount  Int @default(5) // N_buffer
@@ -143,7 +151,8 @@ model Assessment {
   coreWeightedScore Float? // 핵심 구간 난이도 가중 성취도
   bufferScore       Float? // 버퍼 구간 성취도
   checkedPrereqIds  String? // 선생님이 체크한 결손 선수 단원 ID JSON 배열
-  weightSnapshot    String? // 업데이트 전/후 가중치 JSON (결과 화면 변화량 시각화용)
+  weightSnapshot    String? // 업데이트 전/후 가중치·sigma·단원 숙련도 JSON (결과 화면 변화량 시각화용)
+  gradingUndo       String? // 채점 취소용: 채점 직전 상태(가중치·sigma·연속 이탈·숙련도·약점·처방) JSON. 취소·확정 시 비움
 
   // AI 처방 및 승인 상태
   aiPrescriptionJson  String? // AI(또는 수식 폴백) 처방전 JSON (Zod 검증 후 저장)
@@ -152,11 +161,12 @@ model Assessment {
   teacherOverrideNote String?
 
   scheduledFor DateTime? // 수업 예정일 (대시보드 '오늘 수업' 조회용)
+  gradedAt     DateTime? // 채점 완료 시각
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
-  student    Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  targetNode CurriculumNode   @relation(fields: [targetNodeId], references: [id])
+  student    Student           @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  targetNode CurriculumNode    @relation(fields: [targetNodeId], references: [id])
   questions  QuestionResult[]
   feedbacks  TeacherFeedback[]
 
@@ -188,6 +198,8 @@ model WeaknessQueue {
   resolved   Boolean   @default(false)
   resolvedAt DateTime?
   createdAt  DateTime  @default(now())
+  // 복습 순서 기준 (같은 우선순위 안에서 오래된 순). 복습에 나왔는데 해소되지 않으면 갱신되어 맨 뒤로 간다 (CLAUDE.md §3.7)
+  queuedAt   DateTime  @default(now())
 
   student Student        @relation(fields: [studentId], references: [id], onDelete: Cascade)
   node    CurriculumNode @relation(fields: [nodeId], references: [id])
@@ -207,6 +219,23 @@ model TeacherFeedback {
 
   student    Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
   assessment Assessment? @relation(fields: [assessmentId], references: [id], onDelete: SetNull)
+
+  @@index([studentId, createdAt])
+}
+
+/// 선생님(원장 PIN) 가중치 직접 보정 기록 — 사유 필수 (2026-12-15 결정)
+model WeightAdjustment {
+  id          String   @id @default(cuid())
+  studentId   String
+  key         String // 9대 가중치 키 (wSpeed 등)
+  before      Float
+  after       Float
+  sigmaBefore Float? // 학습 가중치만
+  sigmaAfter  Float?
+  reason      String
+  createdAt   DateTime @default(now())
+
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
 
   @@index([studentId, createdAt])
 }

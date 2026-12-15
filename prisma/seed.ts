@@ -1,8 +1,18 @@
 import { PrismaClient } from "@prisma/client";
 import { DomainSchema, type Domain } from "../src/lib/domain";
-import { CURRICULUM } from "./seed-data/curriculum";
+import { CURRICULUM, EXCLUDED_STANDARDS } from "./seed-data/curriculum";
 
 const prisma = new PrismaClient();
+
+/** 2022 개정 교육과정 [중학교 1∼3학년] 공식 성취기준 코드 전체 (영역별 개수: 수와 연산 10, 변화와 관계 22, 도형과 측정 19, 자료와 가능성 9) */
+const OFFICIAL_STANDARDS = (
+  [
+    ["01", 10],
+    ["02", 22],
+    ["03", 19],
+    ["04", 9],
+  ] as const
+).flatMap(([area, n]) => Array.from({ length: n }, (_, i) => `9수${area}-${String(i + 1).padStart(2, "0")}`));
 
 /** 시드 데이터 무결성 검사: code 중복, domain 값, 선수 단원 존재 및 순서(앞 단원만 참조) */
 function validate() {
@@ -15,8 +25,16 @@ function validate() {
       const idx = seen.get(p);
       if (idx === undefined) throw new Error(`${node.code}의 선수 단원 ${p}가 없거나 뒤에 정의됨`);
     }
+    for (const s of node.standards) {
+      if (!OFFICIAL_STANDARDS.includes(s)) throw new Error(`${node.code}의 성취기준 코드 ${s}가 공식 목록에 없음`);
+    }
     seen.set(node.code, i);
   });
+
+  // 공식 성취기준이 빠짐없이 어느 소단원엔가 연결되었는지 확인
+  const covered = new Set(CURRICULUM.flatMap((n) => n.standards));
+  const missing = OFFICIAL_STANDARDS.filter((s) => !covered.has(s) && !EXCLUDED_STANDARDS.includes(s));
+  if (missing.length) throw new Error(`소단원에 연결되지 않은 공식 성취기준: ${missing.join(", ")}`);
 }
 
 async function main() {
@@ -44,6 +62,7 @@ async function main() {
       orderIndex,
       timeMultiplier: node.timeMultiplier,
       rootCauseLabel: node.rootCauseLabel,
+      achievementStandards: JSON.stringify(node.standards),
     };
     const saved = await prisma.curriculumNode.upsert({
       where: { code: node.code },
@@ -63,13 +82,33 @@ async function main() {
     });
   }
 
-  // 시드 목록에서 빠진 옛 단원은 학생 기록이 참조할 수 있으므로 삭제하지 않고 경고만 한다.
+  // 시드 목록에서 빠진 옛 단원: 학생 기록이 전혀 참조하지 않으면 삭제하고, 참조 중이면 남겨 두고 경고한다.
   const stale = await prisma.curriculumNode.findMany({
     where: { code: { notIn: CURRICULUM.map((n) => n.code) } },
-    select: { code: true },
+    select: {
+      id: true,
+      code: true,
+      _count: {
+        select: {
+          algebraStudents: true,
+          geometryStudents: true,
+          statisticsStudents: true,
+          masteries: true,
+          assessments: true,
+          questionResults: true,
+          weaknessEntries: true,
+        },
+      },
+    },
   });
-  if (stale.length) {
-    console.warn(`⚠ 시드에 없는 기존 단원 ${stale.length}개 (orderIndex 음수로 남음):`, stale.map((s) => s.code));
+  const unused = stale.filter((n) => Object.values(n._count).every((c) => c === 0));
+  const inUse = stale.filter((n) => !unused.includes(n));
+  if (unused.length) {
+    await prisma.curriculumNode.deleteMany({ where: { id: { in: unused.map((n) => n.id) } } });
+    console.log(`🗑  시드에서 빠진 미사용 단원 ${unused.length}개 삭제:`, unused.map((n) => n.code));
+  }
+  if (inUse.length) {
+    console.warn(`⚠ 시드에서 빠졌지만 학생 기록이 참조 중인 단원 ${inUse.length}개 (orderIndex 음수로 남음):`, inUse.map((n) => n.code));
   }
 
   console.log(
