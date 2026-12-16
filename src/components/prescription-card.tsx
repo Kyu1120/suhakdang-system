@@ -32,63 +32,91 @@ export function formatMix(m: Prescription["plan"]["current"]) {
 
 const nums = (xs: number[]) => xs.map((n) => `${n}번`).join(", ");
 
-/** 매쓰플랫 출제 세팅: ① 오답 학습지 ② 결손 선수 단원 보강 ③ 현 진도 학습지 → 이 순서로 병합 (2026-12-15 결정) */
+const STATUS_SHORT = { CORRECT: "O", WRONG: "X", TIME_OUT: "T", CALC_ERROR: "C" } as const;
+
+/**
+ * 매쓰플랫 출제 세팅 (2026-12-16 결정): 수업 앞 오답 복습(오답 학습지) → 본 시험(① 결손 보강 → ② 현 진도 병합).
+ * 2026-12-16 이전 처방전은 시험 안 오답지(WRONG 줄)와 숙제(homework)를 그대로 보여 준다.
+ */
 export function PlanSummary({ rx }: { rx: Prescription }) {
   const p = rx.plan;
   const range = (start: number, count: number) => (count === 0 ? "" : count === 1 ? `${start}번` : `${start}~${start + count - 1}번`);
-  // buildQuestions와 같은 순서로 번호를 매긴다: 복습 줄 순서(보강 → 오답) → 현 진도
+  // buildQuestions와 같은 순서로 번호를 매긴다: 보강 줄 순서 → 현 진도
   const counts = p.review.map((r) => DIFFICULTIES.reduce((s, d) => s + r.mix[d], 0));
   const rows = p.review.map((r, i) => ({ ...r, n: counts[i], start: 1 + counts.slice(0, i).reduce((s, x) => s + x, 0) }));
   const high = rows.filter((r) => r.source === "HIGH");
   const wrong = rows.filter((r) => r.source === "WRONG");
   const t = rx.transition.testTargetNode;
   const hw = p.homework;
+  const retryCount = (k: keyof typeof STATUS_SHORT) => p.retry.filter((q) => q.status === k).length;
   return (
-    <div className="rounded-lg bg-slate-50 p-4 text-sm ring-1 ring-slate-200">
-      <p className="font-semibold text-slate-900">
-        [총 {p.nCore}문항 / 풀이 {p.minutes}분]
-        <span className="ml-2 font-normal text-slate-500">
-          복습 {p.nReview} + 현 진도 {p.nCurrent} · 문항당 예상 {Math.round(p.tExpected)}초
-        </span>
-      </p>
-      <ol className="mt-2 space-y-2 text-slate-700">
-        {high.length > 0 && (
-          <li>
-            <span className="font-medium text-slate-900">결손 선수 단원 보강</span>{" "}
-            <span className="text-xs text-slate-500">({range(high[0].start, high.reduce((s, r) => s + r.n, 0))}, 난이도 &apos;중&apos;)</span>
-            <div className="mt-0.5">
-              {high.map((r) => (
-                <span key={r.nodeId} className="mr-3 inline-block">
-                  [{r.gradeLevel} {r.unitName}] <span className="text-xs font-semibold text-red-600">HIGH</span> {r.n}문제
-                </span>
-              ))}
-            </div>
-          </li>
-        )}
-        {wrong.length > 0 && (
-          <li>
-            <span className="font-medium text-slate-900">지난 시험 오답 학습지 · {WRONG_MODE_LABEL[p.wrongMode]}</span>{" "}
-            <span className="text-xs text-slate-500">({range(wrong[0].start, wrong.length)})</span>
-            <div className="mt-0.5">지난 시험 {nums(wrong.flatMap((r) => r.questionNums))}</div>
-          </li>
-        )}
-        <li>
-          <span className="font-medium text-slate-900">현 진도 학습지</span> <span className="text-xs text-slate-500">({range(p.nReview + 1, p.nCurrent)})</span>
-          <div className="mt-0.5">
-            [{t.gradeLevel} {t.unitName}] 매쓰플랫 난이도 <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-xs font-semibold text-indigo-800">{DIFFICULTY_LABEL[p.button]}</span> 선택 ·{" "}
-            {p.nCurrent}문제 <span className="text-xs text-slate-500">(예상 구성 {formatMix(p.current) || "없음"})</span>
-          </div>
-        </li>
-      </ol>
-      {p.nReview > 0 && <p className="mt-2 text-xs text-slate-500">매쓰플랫에서 위 순서대로 학습지를 병합하면 번호가 채점 화면과 맞습니다.</p>}
-      {(hw.timeOut.length > 0 || hw.calcError.length > 0 || hw.overflowWrong.length > 0) && (
-        <div className="mt-3 rounded-md bg-white px-3 py-2 text-xs text-slate-600 ring-1 ring-slate-200">
-          <span className="font-semibold text-slate-800">숙제 (지난 시험)</span>
-          {hw.timeOut.length > 0 && <span className="ml-2">시간부족 {nums(hw.timeOut)}</span>}
-          {hw.calcError.length > 0 && <span className="ml-2">계산실수 {nums(hw.calcError)}</span>}
-          {hw.overflowWrong.length > 0 && <span className="ml-2">시험에 넣지 않은 오답 {nums(hw.overflowWrong)}</span>}
+    <div className="space-y-3">
+      {p.retry.length > 0 && (
+        <div className="rounded-lg bg-amber-50 p-4 text-sm ring-1 ring-amber-200">
+          <p className="font-semibold text-amber-900">
+            [수업 앞 오답 복습 {p.reviewMinutes}분]
+            <span className="ml-2 font-normal text-amber-800">매쓰플랫 오답 학습지 · {WRONG_MODE_LABEL[p.wrongMode]} · {p.retry.length}문항</span>
+          </p>
+          <p className="mt-1 text-amber-900">
+            지난 시험 {nums(p.retry.map((q) => q.questionNum))}{" "}
+            <span className="text-xs text-amber-700">
+              (
+              {(["WRONG", "TIME_OUT", "CALC_ERROR"] as const)
+                .filter((k) => retryCount(k) > 0)
+                .map((k) => `${STATUS_SHORT[k]} ${retryCount(k)}`)
+                .join(" · ")}
+              )
+            </span>
+          </p>
+          <p className="mt-1 text-xs text-amber-700">복습 시간에 다시 틀리거나 못 푼 문항은 채점 때 표시하면 숙제가 됩니다. 가중치에는 반영하지 않습니다.</p>
         </div>
       )}
+      <div className="rounded-lg bg-slate-50 p-4 text-sm ring-1 ring-slate-200">
+        <p className="font-semibold text-slate-900">
+          [본 시험 {p.nCore}문항 / 풀이 {p.minutes}분]
+          <span className="ml-2 font-normal text-slate-500">
+            {p.nReview > 0 ? `${wrong.length > 0 ? "복습" : "결손 보강"} ${p.nReview} + ` : ""}현 진도 {p.nCurrent} · 문항당 예상 {Math.round(p.tExpected)}초
+          </span>
+        </p>
+        <ol className="mt-2 space-y-2 text-slate-700">
+          {high.length > 0 && (
+            <li>
+              <span className="font-medium text-slate-900">결손 선수 단원 보강</span>{" "}
+              <span className="text-xs text-slate-500">({range(high[0].start, high.reduce((s, r) => s + r.n, 0))}, 난이도 &apos;중&apos;)</span>
+              <div className="mt-0.5">
+                {high.map((r) => (
+                  <span key={r.nodeId} className="mr-3 inline-block">
+                    [{r.gradeLevel} {r.unitName}] <span className="text-xs font-semibold text-red-600">HIGH</span> {r.n}문제
+                  </span>
+                ))}
+              </div>
+            </li>
+          )}
+          {wrong.length > 0 && (
+            <li>
+              <span className="font-medium text-slate-900">지난 시험 오답 학습지 · {WRONG_MODE_LABEL[p.wrongMode]}</span>{" "}
+              <span className="text-xs text-slate-500">({range(wrong[0].start, wrong.length)})</span>
+              <div className="mt-0.5">지난 시험 {nums(wrong.flatMap((r) => r.questionNums))}</div>
+            </li>
+          )}
+          <li>
+            <span className="font-medium text-slate-900">현 진도 학습지</span> <span className="text-xs text-slate-500">({range(p.nReview + 1, p.nCurrent)})</span>
+            <div className="mt-0.5">
+              [{t.gradeLevel} {t.unitName}] 매쓰플랫 난이도 <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-xs font-semibold text-indigo-800">{DIFFICULTY_LABEL[p.button]}</span> 선택 ·{" "}
+              {p.nCurrent}문제 <span className="text-xs text-slate-500">(예상 구성 {formatMix(p.current) || "없음"})</span>
+            </div>
+          </li>
+        </ol>
+        {p.nReview > 0 && <p className="mt-2 text-xs text-slate-500">매쓰플랫에서 위 순서대로 학습지를 병합하면 번호가 채점 화면과 맞습니다.</p>}
+        {hw && (hw.timeOut.length > 0 || hw.calcError.length > 0 || hw.overflowWrong.length > 0) && (
+          <div className="mt-3 rounded-md bg-white px-3 py-2 text-xs text-slate-600 ring-1 ring-slate-200">
+            <span className="font-semibold text-slate-800">숙제 (지난 시험)</span>
+            {hw.timeOut.length > 0 && <span className="ml-2">시간부족 {nums(hw.timeOut)}</span>}
+            {hw.calcError.length > 0 && <span className="ml-2">계산실수 {nums(hw.calcError)}</span>}
+            {hw.overflowWrong.length > 0 && <span className="ml-2">시험에 넣지 않은 오답 {nums(hw.overflowWrong)}</span>}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

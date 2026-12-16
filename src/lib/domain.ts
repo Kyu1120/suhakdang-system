@@ -170,5 +170,7 @@ export const N_CORE_INPUT_MAX = 200;
 /** 학생별 수업 시간 기본값(분)과 1:1 개념 설명이 필요한 날 풀이 시간에서 빼는 시간(분) */
 export const DEFAULT_CLASS_MINUTES = 180;
 export const CONCEPT_EXPLANATION_MINUTES = 30;
+/** 수업 앞 오답 복습 시간(분): 지난 시험 X·T·C를 매쓰플랫 오답 학습지로 다시 푼다. 모든 학생 같다 (2026-12-16 결정) */
+export const REVIEW_MINUTES = 15;
 /** 수업·시험 시간 입력 한도(분) */
 export const MINUTES_INPUT_MAX = 300;

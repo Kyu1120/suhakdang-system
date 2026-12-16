@@ -1,7 +1,7 @@
-import { CONCEPT_EXPLANATION_MINUTES, DIFFICULTIES, DIFFICULTY_SECONDS, MATHFLAT_BUTTON_RATIO, N_CORE_MIN, type Difficulty, type QuestionStatus } from "../domain";
+import { CONCEPT_EXPLANATION_MINUTES, DIFFICULTIES, REVIEW_MINUTES, DIFFICULTY_SECONDS, MATHFLAT_BUTTON_RATIO, N_CORE_MIN, type Difficulty, type QuestionStatus } from "../domain";
 
 /**
- * 출제 처방(동적 문항 수·오답 복습/현 진도 구성)과 진도 판정 (CLAUDE.md §3.3, §3.5, §3.7)
+ * 출제 처방(수업 앞 오답 복습·동적 문항 수·결손 보강/현 진도 구성)과 진도 판정 (CLAUDE.md §3.3, §3.5, §3.7)
  * DB·UI와 분리된 순수 함수.
  */
 
@@ -70,10 +70,11 @@ export function clampCore(n: number) {
 }
 
 /**
- * T_available(분) = 학생 수업 시간 − (1:1 개념 설명이 필요한 날 30분). 최소 5분. (§3.7, 2026-12-15 결정)
+ * 본 시험 풀이 시간 T_available(분) = 학생 수업 시간 − 오답 복습 시간 − (1:1 개념 설명이 필요한 날 30분). 최소 5분.
+ * (§3.7, 2026-12-15·2026-12-16 결정)
  */
-export function solvingMinutes(classMinutes: number, needsConceptExplanation: boolean): number {
-  return Math.max(5, classMinutes - (needsConceptExplanation ? CONCEPT_EXPLANATION_MINUTES : 0));
+export function solvingMinutes(classMinutes: number, needsConceptExplanation: boolean, reviewMinutes = 0): number {
+  return Math.max(5, classMinutes - reviewMinutes - (needsConceptExplanation ? CONCEPT_EXPLANATION_MINUTES : 0));
 }
 
 /** 현 진도 최소 문항 수 (복습이 현 진도를 잠식하지 않도록) */
@@ -118,26 +119,29 @@ export function highReviewUnits(input: HighUnitInput): string[] {
   return [...new Set(ids)];
 }
 
-/** 방금 채점한 시험의 문항 (오답지·숙제 계산용) */
+/** 방금 채점한 시험의 문항 (오답 학습지 계산용) */
 export type PreviousQuestion = { questionNum: number; nodeId: string; difficulty: Difficulty; status: QuestionStatus };
 
 export type ReviewRow = {
-  /** HIGH: 결손 선수 단원 보강 / WRONG: 지난 시험 오답(X) 다시 풀기 (같은 문제 또는 쌍둥이) */
-  source: "HIGH" | "WRONG";
+  /** 결손 선수 단원 보강 (본 시험 앞부분). 엔진은 HIGH 줄만 만든다 (옛 처방전의 WRONG 줄은 prescription.ts 스키마가 읽는다) */
+  source: "HIGH";
   nodeId: string;
   mix: Mix;
-  /** WRONG이면 지난 시험의 문항 번호 (한 줄에 한 문항) */
   questionNums: number[];
 };
 
-export type Homework = {
-  /** 지난 시험 시간부족(T) 문항 번호 */
-  timeOut: number[];
-  /** 지난 시험 계산실수(C) 문항 번호 */
-  calcError: number[];
-  /** 이번 시험에 넣지 않은 오답(X) 문항 번호: 복습 칸이 모자랐거나, 이번 HIGH 보강 단원과 겹친 문항 */
-  overflowWrong: number[];
-};
+/**
+ * 수업 앞 오답 복습 (2026-12-16 결정): 방금 채점한 시험의 X·T·C 문항을 번호 순으로 모두,
+ * 매쓰플랫 오답 학습지(같은 문제)로 복습 시간 동안 다시 푼다. 본 시험에 넣지 않고 가중치에도 쓰지 않는다.
+ */
+export function retryQuestions(previous: PreviousQuestion[]): PreviousQuestion[] {
+  return previous.filter((q) => q.status !== "CORRECT").sort((a, b) => a.questionNum - b.questionNum);
+}
+
+/** 오답 복습 시간: 다시 풀 문항이 있으면 REVIEW_MINUTES(15분), 없으면 0 (바로 본 시험) */
+export function reviewMinutesFor(previous: PreviousQuestion[]): number {
+  return retryQuestions(previous).length > 0 ? REVIEW_MINUTES : 0;
+}
 
 export type TestPlan = NCoreResult & {
   minutes: number;
@@ -145,16 +149,17 @@ export type TestPlan = NCoreResult & {
   nCurrent: number;
   review: ReviewRow[];
   current: Mix;
-  homework: Homework;
+  /** 수업 앞 오답 복습 시간에 다시 풀 지난 시험 문항 (X·T·C, 번호 순) */
+  retry: PreviousQuestion[];
 };
 
 /**
- * 다음 시험 구성 (2026-12-15 결정: 복습 = 결손 선수 단원 보강 + 지난 시험 오답지, 버퍼 없음)
- * 1. 복습 칸 = N_core − 3 (현 진도 최소 3문항 보장)
- * 2. HIGH 선수 단원에 대기열 순서로 단원당 최대 3문항('중'), 최대 3단원. 칸이 모자라 빠진 단원은 대기열에 남는다.
- * 3. 남은 칸에 지난 시험 오답(X)을 번호 순으로 한 문항씩 넣는다(원래 단원·난이도 그대로, 복습·현 진도 구간 모두).
- *    이번 HIGH 보강 단원의 X는 겹치므로 빼고, 넘친 X와 함께 숙제로 돌린다. 하향 복습 시험에도 똑같이 적용한다.
- * 4. 지난 시험 T·C는 숙제다. 현 진도 = N_core − 복습, 버튼 비율로 배분.
+ * 다음 시험 구성 (2026-12-16 결정: 오답은 수업 앞 복습 시간으로 분리, 본 시험 = 결손 보강 + 현 진도)
+ * - minutes는 본 시험 풀이 시간(수업 시간 − 복습 시간 − 개념 설명 시간)이고, 그 시간으로 N_core를 구한다.
+ * 1. 보강 칸 = N_core − 3 (현 진도 최소 3문항 보장)
+ * 2. HIGH 선수 단원에 대기열 순서로 단원당 최대 3문항('중' 버튼), 최대 3단원. 칸이 모자라 빠진 단원은 대기열에 남는다.
+ * 3. 현 진도 = N_core − 보강, 버튼 비율로 배분.
+ * 4. 지난 시험 X·T·C는 retry(복습 시간 오답 학습지)로 따로 돌려준다.
  */
 export function planTest(input: NCoreInput & { highUnits: string[]; previous: PreviousQuestion[]; nCoreOverride?: number }): TestPlan {
   const base = computeNCore(input);
@@ -170,16 +175,6 @@ export function planTest(input: NCoreInput & { highUnits: string[]; previous: Pr
     remaining -= take;
   }
 
-  // 오답은 문항마다 한 줄, 지난 시험 번호 순 (매쓰플랫 오답 학습지 순서와 같고, 문항별 원래 난이도가 그대로 채점에 쓰인다)
-  const prev = [...input.previous].sort((a, b) => a.questionNum - b.questionNum);
-  // 이번 시험에 HIGH 보강으로 들어간 단원의 X는 보강 3문항과 겹치므로 빼서 숙제로 돌린다 (2026-12-15 결정)
-  const highNodes = new Set(review.map((r) => r.nodeId));
-  const wrong = prev.filter((q) => q.status === "WRONG" && !highNodes.has(q.nodeId));
-  const included = wrong.slice(0, remaining);
-  for (const q of included) {
-    review.push({ source: "WRONG", nodeId: q.nodeId, mix: { ...emptyMix(), [q.difficulty]: 1 }, questionNums: [q.questionNum] });
-  }
-
   const nReview = review.reduce((s, r) => s + mixTotal(r.mix), 0);
   const nCurrent = nCore - nReview;
   return {
@@ -190,13 +185,7 @@ export function planTest(input: NCoreInput & { highUnits: string[]; previous: Pr
     nCurrent,
     review,
     current: distributeMix(nCurrent, base.ratio),
-    homework: {
-      timeOut: prev.filter((q) => q.status === "TIME_OUT").map((q) => q.questionNum),
-      calcError: prev.filter((q) => q.status === "CALC_ERROR").map((q) => q.questionNum),
-      overflowWrong: prev
-        .filter((q) => q.status === "WRONG" && !included.includes(q))
-        .map((q) => q.questionNum),
-    },
+    retry: retryQuestions(input.previous),
   };
 }
 
@@ -297,8 +286,8 @@ export function weakestPrerequisite(prereqIds: string[], masteries: Record<strin
 }
 
 /**
- * 약점 대기열 해소·순환 (§3.7, 2026-12-15 결정). 채점 직후 시험 전체(복습 + 현 진도) 결과로 판단한다.
- * - 시험(복습·현 진도 어디든)에 나온 약점 단원의 (보정) 가중 성취도 ≥ target_mastery → 해소
+ * 약점 대기열 해소·순환 (§3.7, 2026-12-15 결정). 채점 직후 시험 전체(결손 보강 + 현 진도) 결과로 판단한다.
+ * - 시험(보강·현 진도 어디든)에 나온 약점 단원의 (보정) 가중 성취도 ≥ target_mastery → 해소
  * - 나왔지만 못 미치면 → 같은 우선순위의 맨 뒤로 (queuedAt 갱신)
  * - 이번 채점에서 선생님이 결손으로 체크한 단원은 해소하지 않는다 (선생님 관찰이 우선, HIGH로 다시 올라간다)
  * - 이번 시험에 나오지 않은 단원은 그대로 둔다

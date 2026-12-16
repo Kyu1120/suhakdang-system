@@ -16,7 +16,13 @@ export const GradingUndoSchema = z.object({
   ),
   questions: z.array(z.object({ id: z.string(), status: z.string() })),
   /** 채점 전 이 시험에 있던 처방(이 시험을 출제한 처방)과 승인 상태 */
-  assessment: z.object({ aiPrescriptionJson: z.string().nullable(), prescriptionSource: z.string().nullable(), approvalStatus: z.string() }),
+  assessment: z.object({
+    aiPrescriptionJson: z.string().nullable(),
+    prescriptionSource: z.string().nullable(),
+    approvalStatus: z.string(),
+    /** 채점 전 오답 복습 학습지 (다시 틀림 표시 전). 2026-12-16 이전 채점에는 없다 */
+    retrySheet: z.string().nullable().optional(),
+  }),
 });
 export type GradingUndo = z.infer<typeof GradingUndoSchema>;
 

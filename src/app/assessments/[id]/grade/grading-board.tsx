@@ -9,8 +9,10 @@ import { weightedScore, type GradedQuestion } from "@/lib/engine/scoring";
 import type { FormState } from "@/lib/assessment-input";
 import { formatPercent } from "@/lib/ui";
 
-type Question = { questionNum: number; section: string; difficulty: string; nodeId: string; domain: string; unitName: string };
+type Question = { questionNum: number; section: string; difficulty: string; nodeId: string; domain: string; unitName: string; typeName: string | null };
 type Prereq = { id: string; unitName: string; gradeLevel: string; rootCauseLabel: string | null };
+/** 수업 앞 오답 복습 학습지 문항 (지난 시험 번호·단원·지난 결과) */
+type RetryItem = { questionNum: number; unitName: string; status: QuestionStatus };
 
 const STATUS_ORDER: QuestionStatus[] = ["CORRECT", "WRONG", "TIME_OUT", "CALC_ERROR"];
 const STATUS_UI: Record<QuestionStatus, { mark: string; label: string; cls: string }> = {
@@ -21,7 +23,7 @@ const STATUS_UI: Record<QuestionStatus, { mark: string; label: string; cls: stri
 };
 const DIFF_LABEL: Record<string, string> = DIFFICULTY_LABEL;
 const SECTION_UI: Record<Section, { title: string; hint: string }> = {
-  REVIEW: { title: "① 복습 구간", hint: "결손 선수 단원 보강·지난 시험 오답" },
+  REVIEW: { title: "① 보강 구간", hint: "결손 선수 단원 보강 (2026-12-16 전에 만든 시험은 지난 시험 오답 포함)" },
   CURRENT: { title: "② 현 진도 구간", hint: "오늘 수업 단원" },
 };
 
@@ -31,6 +33,8 @@ export function GradingBoard({
   prerequisites,
   allocatedMinutes,
   conceptWeight,
+  retry,
+  reviewMinutes,
 }: {
   assessmentId: string;
   questions: Question[];
@@ -38,6 +42,9 @@ export function GradingBoard({
   allocatedMinutes: number;
   /** 시험 영역의 현재 개념력 (이상 입력 경고용) */
   conceptWeight: number;
+  /** 수업 앞 오답 복습 학습지 (없으면 빈 배열) */
+  retry: RetryItem[];
+  reviewMinutes: number;
 }) {
   const [state, formAction, pending] = useActionState<FormState, FormData>(gradeAssessment, {});
   // 전 문항 O(정답) 기본값
@@ -45,6 +52,8 @@ export function GradingBoard({
   const [selected, setSelected] = useState(0);
   const [checked, setChecked] = useState<string[]>([]);
   const [actualMinutes, setActualMinutes] = useState("");
+  // 오답 복습에서 다시 틀린(못 푼) 지난 시험 번호 → 숙제. 기본은 모두 맞음
+  const [again, setAgain] = useState<number[]>([]);
   // 제출 전 요약 확인 단계 (입력이 바뀌면 다시 확인하도록 닫힌다)
   const [confirming, setConfirming] = useState(false);
 
@@ -117,6 +126,9 @@ export function GradingBoard({
     <form action={formAction} className="space-y-6">
       <input type="hidden" name="assessmentId" value={assessmentId} />
       <input type="hidden" name="statuses" value={statusesJson} />
+      {again.map((n) => (
+        <input key={n} type="hidden" name="retryAgain" value={n} />
+      ))}
       {state.message && (
         <p role="alert" className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700 ring-1 ring-red-200">
           {state.message}
@@ -130,6 +142,36 @@ export function GradingBoard({
           <Kbd>→</Kbd> 이동 · 클릭하면 O→X→T→C 순환
         </span>
       </div>
+
+      {retry.length > 0 && (
+        <section aria-label="수업 앞 오답 복습" className="rounded-xl bg-amber-50 p-5 ring-1 ring-amber-200">
+          <h2 className="text-sm font-semibold text-amber-950">
+            수업 앞 오답 복습 {reviewMinutes}분
+            <span className="ml-2 font-normal text-amber-800">지난 시험 X·T·C {retry.length}문항 · 다시 틀렸거나 못 푼 번호만 누르세요 → 숙제 (가중치에는 반영하지 않음)</span>
+          </h2>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {retry.map((r) => {
+              const on = again.includes(r.questionNum);
+              return (
+                <button
+                  key={r.questionNum}
+                  type="button"
+                  aria-pressed={on}
+                  aria-label={`지난 시험 ${r.questionNum}번 ${r.unitName} (지난 결과 ${STATUS_UI[r.status].label}) ${on ? "다시 틀림, 숙제" : "맞음"}`}
+                  title={`${r.unitName} · 지난 결과 ${STATUS_UI[r.status].label}`}
+                  onClick={() => {
+                    setConfirming(false);
+                    setAgain((a) => (on ? a.filter((x) => x !== r.questionNum) : [...a, r.questionNum].sort((x, y) => x - y)));
+                  }}
+                  className={`min-w-16 rounded-lg px-3 py-2 text-sm font-semibold ring-1 ${on ? "bg-red-500 text-white ring-red-500" : "bg-white text-emerald-700 ring-emerald-200 hover:ring-emerald-400"}`}
+                >
+                  {r.questionNum}번 <span className="ml-1 text-xs font-normal opacity-80">{STATUS_UI[r.status].mark}→{on ? "X" : "O"}</span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       <div className="space-y-4">
         {sections.map(({ section, items }) => (
@@ -154,9 +196,9 @@ export function GradingBoard({
                     key={q.questionNum}
                     type="button"
                     onClick={() => cycle(i)}
-                    aria-label={`${q.questionNum}번 ${DIFF_LABEL[q.difficulty]} ${q.unitName}: ${st.label}`}
+                    aria-label={`${q.questionNum}번 ${DIFF_LABEL[q.difficulty]} ${q.unitName}${q.typeName ? ` ${q.typeName}` : ""}: ${st.label}`}
                     aria-current={i === selected ? "true" : undefined}
-                    title={q.unitName}
+                    title={q.typeName ? `${q.unitName}\n유형: ${q.typeName}` : q.unitName}
                     className={`flex h-16 flex-col items-center justify-center rounded-lg ring-1 transition ${st.cls} ${i === selected ? "outline-3 outline-offset-2 outline-indigo-500" : ""}`}
                   >
                     <span className="text-[11px] opacity-80">
@@ -257,9 +299,15 @@ export function GradingBoard({
         <section aria-label="채점 반영 전 확인" className="rounded-xl bg-indigo-50 p-5 ring-2 ring-indigo-300">
           <h2 className="text-sm font-semibold text-indigo-950">이대로 반영할까요?</h2>
           <ul className="mt-2 space-y-1 text-sm text-slate-800">
+            {retry.length > 0 && (
+              <li>
+                오답 복습 {retry.length}문항: 다시 틀림 {again.length}
+                {again.length > 0 && ` (숙제: 지난 시험 ${again.map((n) => `${n}번`).join(", ")})`}
+              </li>
+            )}
             {review.length > 0 && (
               <li>
-                복습 {review.length}문항: <span className="tabular-nums">{countOf(review)}</span>
+                보강 {review.length}문항: <span className="tabular-nums">{countOf(review)}</span>
               </li>
             )}
             <li>

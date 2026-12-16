@@ -1,5 +1,6 @@
 "use server";
 
+import { buildRetrySheet } from "@/lib/retry-sheet";
 import { ensureDailyBackup } from "@/lib/backup";
 import { redirect } from "next/navigation";
 import { z } from "zod";
@@ -139,6 +140,9 @@ async function commit(
         reviewCount: plan.nReview,
         currentCount: plan.nCurrent,
         predictedScore: s[CONCEPT_FIELD[testTarget.domain]],
+        // 수업 앞 오답 복습: 이 시험(방금 채점한 시험)의 X·T·C (2026-12-16 결정)
+        reviewMinutes: plan.reviewMinutes,
+        retrySheet: retrySheetJson(a.id, plan.retry),
         aiPrescriptionJson: JSON.stringify(final),
         prescriptionSource: final.source,
         approvalStatus: mode,
@@ -152,6 +156,12 @@ async function commit(
     });
     return next.id;
   });
+}
+
+/** 처방전의 오답 복습 목록 → Assessment.retrySheet JSON (없으면 null) */
+function retrySheetJson(fromAssessmentId: string, retry: Prescription["plan"]["retry"]) {
+  const sheet = buildRetrySheet(fromAssessmentId, retry);
+  return sheet ? JSON.stringify(sheet) : null;
 }
 
 /** [승인] — AI(또는 폴백) 처방 그대로 확정 */

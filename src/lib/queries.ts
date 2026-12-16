@@ -160,12 +160,20 @@ export async function getAssessmentSetup(studentId: string) {
 
 /** 오답지 복습용: 그 영역에서 가장 최근에 채점한 시험의 문항 (2026-12-15 결정: 같은 영역 시험만, §3.1) */
 export async function getLatestGradedQuestions(studentId: string, domain: string) {
+  return (await getLatestGraded(studentId, domain))?.questions ?? [];
+}
+
+/** 오답 복습(2026-12-16 결정): 그 영역에서 가장 최근에 채점한 시험과 문항 (단원 이름 포함) */
+export async function getLatestGraded(studentId: string, domain: string) {
   const a = await prisma.assessment.findFirst({
     where: { studentId, domain, status: { not: "PRESCRIBED" } },
     orderBy: { gradedAt: "desc" },
-    select: { questions: { select: { questionNum: true, nodeId: true, difficulty: true, status: true } } },
+    select: {
+      id: true,
+      questions: { orderBy: { questionNum: "asc" }, select: { questionNum: true, nodeId: true, difficulty: true, status: true, node: { select: { unitName: true } } } },
+    },
   });
-  return a?.questions ?? [];
+  return a ? { id: a.id, questions: a.questions.map(({ node, ...q }) => ({ ...q, unitName: node.unitName })) } : null;
 }
 
 /** 채점 화면: 시험 + 문항 + 현 진도 단원의 선수 단원(결손 체크박스) */
@@ -261,6 +269,8 @@ function findScheduleStudents(from: string, to: string) {
           currentCount: true,
           allocatedMinutes: true,
           aiPrescriptionJson: true,
+          reviewMinutes: true,
+          retrySheet: true,
           targetNode: { select: { gradeLevel: true, unitName: true, domain: true } },
         },
       },

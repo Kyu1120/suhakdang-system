@@ -5,6 +5,7 @@ import { parsePrescription, WRONG_MODE_LABEL, type Prescription } from "@/lib/pr
 import type { ScheduleBoard, ScheduleBoardStudent } from "@/lib/queries";
 import { addMinutes, nextTask, sessionsOn, type Holiday, type ScheduleChange, type Session, type TaskKind, type WeeklySlot } from "@/lib/schedule";
 import { ConceptBadge } from "./prescription-card";
+import { parseRetrySheet } from "@/lib/retry-sheet";
 
 /** 학생들의 일정을 엔진 입력 모양으로 */
 export function scheduleInputs({ students, holidays: hs }: ScheduleBoard) {
@@ -37,8 +38,10 @@ export function studentWork(s: ScheduleBoardStudent) {
 
 const nums = (xs: number[]) => xs.map((n) => `${n}번`).join(", ");
 
+/** 옛 처방전(2026-12-16 이전)의 숙제 */
 function homeworkText(rx: Prescription) {
   const h = rx.plan.homework;
+  if (!h) return "";
   const parts = [
     h.timeOut.length ? `시간부족 ${nums(h.timeOut)}` : "",
     h.calcError.length ? `계산실수 ${nums(h.calcError)}` : "",
@@ -79,6 +82,7 @@ export function TaskBlock({ student, phase }: { student: ScheduleBoardStudent; p
     const wrong = p?.review.filter((r) => r.source === "WRONG").length ?? 0;
     const high = p?.review.filter((r) => r.source === "HIGH").reduce((n, r) => n + r.mix.MID, 0) ?? 0;
     const hw = upcomingRx ? homeworkText(upcomingRx) : "";
+    const retry = parseRetrySheet(upcoming.retrySheet);
     return (
       <div className="space-y-1 rounded-lg bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-200">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -89,8 +93,13 @@ export function TaskBlock({ student, phase }: { student: ScheduleBoardStudent; p
             출제 세팅 자세히
           </Link>
         </div>
+        {retry && (
+          <p className="text-xs text-amber-800">
+            수업 앞 오답 복습 {upcoming.reviewMinutes}분 · 지난 시험 {nums(retry.items.map((q) => q.questionNum))} ({retry.items.length}문항, 매쓰플랫 오답 학습지)
+          </p>
+        )}
         <p className="text-slate-700">
-          [총 {upcoming.coreCount}문항 / {upcoming.allocatedMinutes}분] {upcoming.targetNode.gradeLevel} {upcoming.targetNode.unitName}
+          [본 시험 {upcoming.coreCount}문항 / {upcoming.allocatedMinutes}분] {upcoming.targetNode.gradeLevel} {upcoming.targetNode.unitName}
           {p && (
             <>
               {" "}

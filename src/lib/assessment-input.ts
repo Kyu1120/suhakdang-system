@@ -57,6 +57,8 @@ export const GradeSubmitSchema = z.object({
   assessmentId: z.string().min(1),
   statuses: z.array(z.object({ questionNum: z.number().int().min(1), status: QuestionStatusSchema })).min(1),
   checkedPrereqIds: z.array(z.string().min(1)).max(10),
+  /** 수업 앞 오답 복습에서 다시 틀린(못 푼) 지난 시험 문항 번호 → 숙제 (가중치에는 쓰지 않는다) */
+  retryAgain: z.array(z.number().int().min(1)).max(500),
   actualMinutes: z
     .string()
     .trim()

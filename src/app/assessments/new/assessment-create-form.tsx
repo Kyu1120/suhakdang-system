@@ -3,17 +3,17 @@
 import { useActionState, useMemo, useState } from "react";
 import { Calculator, Plus, Trash2 } from "lucide-react";
 import { createAssessment } from "../actions";
-import { DIFFICULTIES, DIFFICULTY_LABEL, DOMAINS, DOMAIN_LABEL, MINUTES_INPUT_MAX, N_CORE_INPUT_MAX, N_CORE_MIN, type Domain } from "@/lib/domain";
+import { DIFFICULTIES, DIFFICULTY_LABEL, DOMAINS, DOMAIN_LABEL, MINUTES_INPUT_MAX, REVIEW_MINUTES, N_CORE_INPUT_MAX, N_CORE_MIN, type Domain } from "@/lib/domain";
 import { mixTotal, type DifficultyMix, type FormState } from "@/lib/assessment-input";
 import type { CurriculumOption, getAssessmentSetup } from "@/lib/queries";
 import { DOMAIN_STYLE } from "@/lib/ui";
-import { emptyMix, planTest, type NCoreInput, type PreviousQuestion } from "@/lib/engine/prescribe";
+import { emptyMix, planTest, retryQuestions, reviewMinutesFor, solvingMinutes, type NCoreInput, type PreviousQuestion } from "@/lib/engine/prescribe";
 
 /** 영역별 §3.3 엔진 입력 (시험 시간 제외) */
 export type EngineInputs = Omit<NCoreInput, "minutes"> & { highUnits: string[]; previous: PreviousQuestion[] };
 
 type Setup = NonNullable<Awaited<ReturnType<typeof getAssessmentSetup>>>;
-type ReviewRow = { key: number; nodeId: string; mix: DifficultyMix; /** 오답이면 지난 시험 번호 */ note?: string };
+type ReviewRow = { key: number; nodeId: string; mix: DifficultyMix; note?: string };
 
 const NODE_KEY: Record<Domain, "algebraNode" | "geometryNode" | "statisticsNode"> = {
   ALGEBRA: "algebraNode",
@@ -36,7 +36,7 @@ function enginePlan(engine: Partial<Record<Domain, EngineInputs>>, domain: Domai
       key: ++rowKey,
       nodeId: r.nodeId,
       mix: r.mix,
-      note: r.source === "WRONG" ? `지난 시험 ${r.questionNums.join(", ")}번 오답` : "결손 선수 단원 보강",
+      note: "결손 선수 단원 보강",
     })),
     current: p.current,
   };
@@ -55,9 +55,10 @@ export function AssessmentCreateForm({
   const available = DOMAINS.filter((d) => student[NODE_KEY[d]]);
 
   const [domain, setDomain] = useState<Domain | undefined>(available[0]);
-  // 기본 풀이 시간 = 학생 수업 시간 (§3.7, 개념 설명이 필요한 날은 선생님이 30분 줄인다)
-  const [minutes, setMinutes] = useState(student.classMinutes);
-  const [suggestion, setSuggestion] = useState(() => enginePlan(engine, available[0], student.classMinutes));
+  // 기본 본 시험 풀이 시간 = 수업 시간 − 오답 복습 15분(다시 풀 문항이 있을 때) (§3.7, 개념 설명이 필요한 날은 선생님이 30분 줄인다)
+  const defaultMinutes = (d: Domain | undefined) => solvingMinutes(student.classMinutes, false, reviewMinutesFor((d && engine[d]?.previous) || []));
+  const [minutes, setMinutes] = useState(() => defaultMinutes(available[0]));
+  const [suggestion, setSuggestion] = useState(() => enginePlan(engine, available[0], defaultMinutes(available[0])));
   const [review, setReview] = useState<ReviewRow[]>(() => suggestion?.review ?? []);
   const [current, setCurrent] = useState<DifficultyMix>(() => suggestion?.current ?? { ...emptyMix(), MID: 9 });
 
@@ -87,10 +88,13 @@ export function AssessmentCreateForm({
     );
   }
   const target = student[NODE_KEY[domain]]!;
+  const retry = retryQuestions(engine[domain]?.previous ?? []);
 
   function chooseDomain(d: Domain) {
     setDomain(d);
-    applyEngine(d, minutes);
+    const m = defaultMinutes(d);
+    setMinutes(m);
+    applyEngine(d, m);
   }
 
   const errors = state.fieldErrors ?? {};
@@ -135,7 +139,7 @@ export function AssessmentCreateForm({
           })}
         </div>
         <label className="mt-4 flex items-center gap-2 text-sm text-slate-700">
-          풀이 시간
+          본 시험 풀이 시간
           <input
             type="number"
             min={5}
@@ -148,8 +152,21 @@ export function AssessmentCreateForm({
             }}
             className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right focus:border-indigo-500 focus:outline-none"
           />
-          분<span className="text-xs text-slate-400">(수업 {student.classMinutes}분 기준 · 1:1 개념 설명하는 날은 30분 줄이세요)</span>
+          분
+          <span className="text-xs text-slate-400">
+            (수업 {student.classMinutes}분{retry.length > 0 && ` − 오답 복습 ${REVIEW_MINUTES}분`} 기준 · 1:1 개념 설명하는 날은 30분 줄이세요)
+          </span>
         </label>
+        <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700 ring-1 ring-slate-200">
+          {retry.length > 0 ? (
+            <>
+              <b>수업 앞 {REVIEW_MINUTES}분 오답 복습</b> · 이 영역 지난 시험의 X·T·C {retry.length}문항({retry.map((q) => `${q.questionNum}번`).join(", ")})을 매쓰플랫 오답
+              학습지로 다시 풉니다. 채점할 때 다시 틀린 번호만 표시하면 숙제가 됩니다.
+            </>
+          ) : (
+            <>이 영역 지난 시험에 다시 풀 문항이 없어 오답 복습 없이 바로 본 시험입니다.</>
+          )}
+        </p>
         {suggestion && (
           <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg bg-indigo-50 px-3 py-2 text-sm text-indigo-900 ring-1 ring-indigo-200">
             <Calculator className="size-4" aria-hidden />
@@ -171,8 +188,8 @@ export function AssessmentCreateForm({
       <section className="rounded-xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">① 복습 구간</h2>
-            <p className="mt-1 text-sm text-slate-500">결손 선수 단원 보강(단원당 &apos;중&apos; 3문항)과 이 영역에서 가장 최근에 채점한 시험의 오답(X)이 채워집니다. T·C 문항은 숙제로 돌리세요.</p>
+            <h2 className="text-base font-semibold text-slate-900">① 결손 보강 구간</h2>
+            <p className="mt-1 text-sm text-slate-500">선생님이 결손 체크한 선수 단원을 단원당 &apos;중&apos; 3문항씩 본 시험 앞에 넣습니다. 지난 시험 오답은 여기가 아니라 수업 앞 오답 복습 시간에 풉니다.</p>
           </div>
           <button
             type="button"
@@ -180,15 +197,15 @@ export function AssessmentCreateForm({
             disabled={review.length >= 10}
             className="inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-sm text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50 disabled:opacity-50"
           >
-            <Plus className="size-4" aria-hidden /> 복습 단원 추가
+            <Plus className="size-4" aria-hidden /> 보강 단원 추가
           </button>
         </div>
-        {review.length === 0 && <p className="mt-4 text-sm text-slate-400">복습 문항 없음</p>}
+        {review.length === 0 && <p className="mt-4 text-sm text-slate-400">보강 문항 없음</p>}
         <ul className="mt-4 space-y-3">
           {review.map((row, i) => (
             <li key={row.key} className="flex flex-wrap items-end gap-3">
               <label className="min-w-64 flex-1 text-xs text-slate-500">
-                복습 {i + 1}{row.note && <span className="ml-1 text-slate-400">· {row.note}</span>}
+                보강 {i + 1}{row.note && <span className="ml-1 text-slate-400">· {row.note}</span>}
                 <select
                   value={row.nodeId}
                   onChange={(e) => setReview((rs) => rs.map((r) => (r.key === row.key ? { ...r, nodeId: e.target.value } : r)))}
@@ -206,11 +223,11 @@ export function AssessmentCreateForm({
                   ))}
                 </select>
               </label>
-              <MixInputs value={row.mix} onChange={(m) => setReview((rs) => rs.map((r) => (r.key === row.key ? { ...r, mix: { ...r.mix, ...m } } : r)))} label={`복습 ${i + 1}`} />
+              <MixInputs value={row.mix} onChange={(m) => setReview((rs) => rs.map((r) => (r.key === row.key ? { ...r, mix: { ...r.mix, ...m } } : r)))} label={`보강 ${i + 1}`} />
               <button
                 type="button"
                 onClick={() => setReview((rs) => rs.filter((r) => r.key !== row.key))}
-                aria-label={`복습 단원 ${i + 1} 삭제`}
+                aria-label={`보강 단원 ${i + 1} 삭제`}
                 className="rounded-lg p-2 text-slate-400 hover:bg-slate-50 hover:text-red-600"
               >
                 <Trash2 className="size-4" aria-hidden />
@@ -232,7 +249,7 @@ export function AssessmentCreateForm({
 
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
         <p className="text-sm text-slate-700">
-          총 <b className="tabular-nums">{nCore}</b>문항 = 복습 <b className="tabular-nums">{nReview}</b> + 현 진도 <b className="tabular-nums">{nCurrent}</b>
+          본 시험 <b className="tabular-nums">{nCore}</b>문항 = 결손 보강 <b className="tabular-nums">{nReview}</b> + 현 진도 <b className="tabular-nums">{nCurrent}</b>
           {(nCore < N_CORE_MIN || nCore > N_CORE_INPUT_MAX) && <span className="ml-2 text-red-600">문항 수는 {N_CORE_MIN}~{N_CORE_INPUT_MAX}개</span>}
         </p>
         <button

@@ -7,6 +7,8 @@ import { DOMAIN_LABEL, DomainSchema } from "@/lib/domain";
 import { CONCEPT_FIELD } from "@/lib/prescription";
 import { DOMAIN_STYLE, formatDate } from "@/lib/ui";
 import { GradingBoard } from "./grading-board";
+import { parseRetrySheet } from "@/lib/retry-sheet";
+import { SheetImport } from "./sheet-import";
 
 export default function GradePage(props: PageProps<"/assessments/[id]/grade">) {
   return (
@@ -41,7 +43,7 @@ async function Grade({
           </h1>
           <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-slate-500">
             <span className={`rounded px-1.5 py-0.5 text-xs font-semibold ring-1 ${DOMAIN_STYLE[domain].badge}`}>{DOMAIN_LABEL[domain]}</span>
-            {a.targetNode.gradeLevel} · {a.targetNode.unitName} · 제한 {a.allocatedMinutes}분 · {formatDate(a.createdAt)} 생성
+            {a.targetNode.gradeLevel} · {a.targetNode.unitName} · {a.reviewMinutes > 0 && `오답 복습 ${a.reviewMinutes}분 + `}본 시험 {a.allocatedMinutes}분 · {formatDate(a.createdAt)} 생성
           </p>
         </div>
       </header>
@@ -59,8 +61,15 @@ async function Grade({
           </Link>
         </p>
       ) : (
-        <div className="mt-6">
+        <div className="mt-6 space-y-6">
+          {query.sheet === "1" && (
+            <p role="status" className="rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-800 ring-1 ring-emerald-200">
+              매쓰플랫 학습지를 가져왔습니다. 본 시험 {a.coreCount}문항(보강 {a.reviewCount} · 현 진도 {a.currentCount})으로 맞췄습니다.
+            </p>
+          )}
+          <SheetImport assessmentId={a.id} importedTitle={a.sheetImportedAt ? (a.sheetTitle ?? "") : null} />
           <GradingBoard
+            key={`${a.coreCount}-${a.sheetImportedAt?.getTime() ?? 0}`}
             assessmentId={a.id}
             questions={a.questions.map((q) => ({
               questionNum: q.questionNum,
@@ -69,10 +78,13 @@ async function Grade({
               nodeId: q.nodeId,
               domain: q.node.domain,
               unitName: q.node.unitName,
+              typeName: q.typeName,
             }))}
             prerequisites={a.targetNode.prerequisites}
             allocatedMinutes={a.allocatedMinutes}
             conceptWeight={a.student[CONCEPT_FIELD[domain]]}
+            retry={parseRetrySheet(a.retrySheet)?.items ?? []}
+            reviewMinutes={a.reviewMinutes}
           />
         </div>
       )}

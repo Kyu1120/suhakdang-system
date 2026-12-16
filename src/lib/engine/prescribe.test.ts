@@ -16,6 +16,8 @@ import {
   applyPendingWeakness,
   queueSignature,
   requeueTimes,
+  retryQuestions,
+  reviewMinutesFor,
   type PreviousQuestion,
 } from "./prescribe";
 
@@ -159,8 +161,50 @@ describe("highReviewUnits (결손 선수 단원 보강, 2026-12-15 결정)", () 
   });
 });
 
-describe("planTest (보강 + 오답지 + 현 진도, 2026-12-15 결정)", () => {
-  it("N_core 6(복습 칸 3): 오답 X 2·5·6번 모두 → 문항마다 한 줄(R 중 [2], T 상 [5], T 중 [6]), 현 진도 3 → 중 버튼 0.3/0.9/1.2/0.6 → 0·1·1·1·0, T·C는 숙제", () => {
+describe("오답 복습 시간 (2026-12-16 결정: 수업 앞 15분, 본 시험과 분리)", () => {
+  const previous = [
+    pq(6, "T", "MID", "WRONG"),
+    pq(1, "R", "MID", "CORRECT"),
+    pq(2, "R", "MID", "WRONG"),
+    pq(3, "T", "LOW", "TIME_OUT"),
+    pq(4, "T", "MID_LOW", "CALC_ERROR"),
+    pq(5, "T", "HIGH", "WRONG"),
+  ];
+  it("retryQuestions: X·T·C 모두 번호 순(2·3·4·5·6), O(1번)는 뺀다", () => {
+    expect(retryQuestions(previous).map((q) => q.questionNum)).toEqual([2, 3, 4, 5, 6]);
+  });
+  it("reviewMinutesFor: 다시 풀 문항이 있으면 15분, 모두 O이거나 지난 시험이 없으면 0분", () => {
+    expect(reviewMinutesFor(previous)).toBe(15);
+    expect(reviewMinutesFor([pq(1, "A", "MID", "TIME_OUT")])).toBe(15);
+    expect(reviewMinutesFor([pq(1, "A", "MID", "CORRECT")])).toBe(0);
+    expect(reviewMinutesFor([])).toBe(0);
+  });
+  it("solvingMinutes: (180, 복습 15) → 165, (180, 개념, 복습 15) → 135, (40, 개념, 복습 15) → 최소 5", () => {
+    expect(solvingMinutes(180, false, 15)).toBe(165);
+    expect(solvingMinutes(180, true, 15)).toBe(135);
+    expect(solvingMinutes(40, true, 15)).toBe(5);
+  });
+});
+
+describe("검증관 지적 보강 (복습 시간 경계)", () => {
+  it("solvingMinutes 최소 5분 경계: (50, 개념, 15) → 5, (51, 개념, 15) → 6, (20, 15) → 5", () => {
+    expect(solvingMinutes(50, true, 15)).toBe(5);
+    expect(solvingMinutes(51, true, 15)).toBe(6);
+    expect(solvingMinutes(20, false, 15)).toBe(5);
+  });
+  it("reviewMinutesFor: X 하나만, C 하나만 있어도 15분", () => {
+    expect(reviewMinutesFor([pq(1, "A", "MID", "WRONG")])).toBe(15);
+    expect(reviewMinutesFor([pq(1, "A", "MID", "CALC_ERROR")])).toBe(15);
+  });
+  it("planTest는 복습 시간을 스스로 빼지 않는다(호출부 책임): minutes 180이면 오답이 있어도 N_core 37", () => {
+    const p = planTest({ ...base30, minutes: 180, highUnits: [], previous: [pq(1, "A", "MID", "WRONG")] });
+    expect(p.nCore).toBe(37);
+    expect(p.retry).toHaveLength(1);
+  });
+});
+
+describe("planTest (본 시험 = 결손 보강 + 현 진도, 오답은 복습 시간으로, 2026-12-16 결정)", () => {
+  it("30분·N_core 6: 지난 시험 X·T·C는 본 시험에 넣지 않고 retry(2·3·4·5·6번)로, 본 시험은 전부 현 진도 6 → 1·2·2·1·0", () => {
     const previous = [
       pq(1, "R", "MID", "CORRECT"),
       pq(2, "R", "MID", "WRONG"),
@@ -171,76 +215,50 @@ describe("planTest (보강 + 오답지 + 현 진도, 2026-12-15 결정)", () => 
     ];
     const p = planTest({ ...base30, highUnits: [], previous });
     expect(p.nCore).toBe(6);
-    expect(p.review).toEqual([
-      { source: "WRONG", nodeId: "R", mix: mix(0, 0, 1, 0, 0), questionNums: [2] },
-      { source: "WRONG", nodeId: "T", mix: mix(0, 0, 0, 1, 0), questionNums: [5] },
-      { source: "WRONG", nodeId: "T", mix: mix(0, 0, 1, 0, 0), questionNums: [6] },
-    ]);
-    expect([p.nReview, p.nCurrent]).toEqual([3, 3]);
-    expect(p.current).toEqual(mix(0, 1, 1, 1, 0));
-    expect(p.homework).toEqual({ timeOut: [3], calcError: [4], overflowWrong: [] });
+    expect(p.review).toEqual([]);
+    expect([p.nReview, p.nCurrent]).toEqual([0, 6]);
+    expect(p.current).toEqual(mix(1, 2, 2, 1, 0));
+    expect(p.retry).toEqual([previous[1], previous[2], previous[3], previous[4], previous[5]]);
   });
-  it("기본 학생 180분(N_core 37): HIGH H 3 + 오답 4개를 번호 순(3 A중, 7 A중하, 9 B상, 12 B최상) → 복습 7, 현 진도 30 → 3·9·12·6·0", () => {
-    const previous = [pq(12, "B", "TOP", "WRONG"), pq(3, "A", "MID", "WRONG"), pq(9, "B", "HIGH", "WRONG"), pq(7, "A", "MID_LOW", "WRONG"), pq(1, "A", "LOW", "CORRECT")];
-    const p = planTest({ ...base30, minutes: 180, highUnits: ["H"], previous });
+  it("기본 학생 수업 180분 − 복습 15분 = 165분: 9900/246 = 40.24 × 0.85 = 34.21 → 34, HIGH H 3 + 현 진도 31 → 3.1/9.3/12.4/6.2 → 3·9·13·6·0", () => {
+    const previous = [pq(12, "B", "TOP", "WRONG"), pq(3, "A", "MID", "WRONG"), pq(9, "B", "HIGH", "TIME_OUT"), pq(1, "A", "LOW", "CORRECT")];
+    const p = planTest({ ...base30, minutes: solvingMinutes(180, false, reviewMinutesFor(previous)), highUnits: ["H"], previous });
+    expect(p.minutes).toBe(165);
+    expect(p.nCore).toBe(34);
+    expect(p.review).toEqual([{ source: "HIGH", nodeId: "H", mix: mix(0, 0, 3, 0, 0), questionNums: [] }]);
+    expect([p.nReview, p.nCurrent]).toEqual([3, 31]);
+    expect(p.current).toEqual(mix(3, 9, 13, 6, 0));
+    expect(p.retry.map((q) => q.questionNum)).toEqual([3, 9, 12]);
+  });
+  it("지난 시험이 모두 O면 복습 0분, 수업 180분 그대로: N_core 37, 현 진도 37 → 3.7/11.1/14.8/7.4 → 4·11·15·7·0", () => {
+    const previous = [pq(1, "A", "MID", "CORRECT")];
+    const p = planTest({ ...base30, minutes: solvingMinutes(180, false, reviewMinutesFor(previous)), highUnits: [], previous });
     expect(p.nCore).toBe(37);
-    expect(p.review).toEqual([
-      { source: "HIGH", nodeId: "H", mix: mix(0, 0, 3, 0, 0), questionNums: [] },
-      { source: "WRONG", nodeId: "A", mix: mix(0, 0, 1, 0, 0), questionNums: [3] },
-      { source: "WRONG", nodeId: "A", mix: mix(0, 1, 0, 0, 0), questionNums: [7] },
-      { source: "WRONG", nodeId: "B", mix: mix(0, 0, 0, 1, 0), questionNums: [9] },
-      { source: "WRONG", nodeId: "B", mix: mix(0, 0, 0, 0, 1), questionNums: [12] },
-    ]);
-    expect([p.nReview, p.nCurrent]).toEqual([7, 30]);
-    expect(p.current).toEqual(mix(3, 9, 12, 6, 0));
+    expect(p.current).toEqual(mix(4, 11, 15, 7, 0));
+    expect(p.retry).toEqual([]);
   });
-  it("HIGH 4개·N_core 12(복습 칸 9): H1·H2·H3 각 3 (3단원 상한으로 H4 제외), 칸이 없어 오답 2개는 숙제로", () => {
-    const p = planTest({ ...base30, highUnits: ["H1", "H2", "H3", "H4"], previous: [pq(2, "A", "MID", "WRONG"), pq(5, "A", "MID", "WRONG")], nCoreOverride: 12 });
+  it("HIGH 4개·N_core 12(보강 칸 9): H1·H2·H3 각 3 (3단원 상한으로 H4 제외), HIGH 단원의 오답도 retry에 그대로", () => {
+    const p = planTest({ ...base30, highUnits: ["H1", "H2", "H3", "H4"], previous: [pq(2, "H1", "MID", "WRONG"), pq(5, "A", "MID", "WRONG")], nCoreOverride: 12 });
     expect(p.review.map((r) => [r.source, r.nodeId, r.mix.MID])).toEqual([
       ["HIGH", "H1", 3],
       ["HIGH", "H2", 3],
       ["HIGH", "H3", 3],
     ]);
     expect([p.nReview, p.nCurrent]).toEqual([9, 3]);
-    expect(p.homework.overflowWrong).toEqual([2, 5]);
+    expect(p.retry.map((q) => q.questionNum)).toEqual([2, 5]);
   });
-  it("N_core 5(복습 칸 2): HIGH 단원은 2문항만, 오답은 전부 숙제", () => {
-    const p = planTest({ ...base30, highUnits: ["H1", "H2"], previous: [pq(1, "A", "LOW", "WRONG")], nCoreOverride: 5 });
+  it("N_core 5(보강 칸 2): HIGH 단원은 2문항만, 현 진도 3", () => {
+    const p = planTest({ ...base30, highUnits: ["H1", "H2"], previous: [], nCoreOverride: 5 });
     expect(p.review).toEqual([{ source: "HIGH", nodeId: "H1", mix: mix(0, 0, 2, 0, 0), questionNums: [] }]);
     expect(p.nCurrent).toBe(3);
-    expect(p.homework.overflowWrong).toEqual([1]);
-  });
-  it("오답이 칸보다 많으면 번호가 앞선 것부터: N_core 5(칸 2), X 8·2·5번 → 2·5번, 8번은 숙제", () => {
-    const p = planTest({ ...base30, highUnits: [], previous: [pq(8, "A", "MID", "WRONG"), pq(2, "A", "MID", "WRONG"), pq(5, "B", "MID", "WRONG")], nCoreOverride: 5 });
-    expect(p.review.map((r) => [r.nodeId, r.questionNums])).toEqual([
-      ["A", [2]],
-      ["B", [5]],
-    ]);
-    expect(p.homework.overflowWrong).toEqual([8]);
-  });
-  it("지난 시험이 없으면(첫 시험·직접 만든 시험) 복습 0, 전부 현 진도", () => {
-    const p = planTest({ ...base30, highUnits: [], previous: [] });
-    expect([p.nReview, p.nCurrent]).toEqual([0, 6]);
-    expect(p.current).toEqual(mix(1, 2, 2, 1, 0));
-    expect(p.homework).toEqual({ timeOut: [], calcError: [], overflowWrong: [] });
   });
 });
 
-describe("검증관 지적 보강 (5단계·오답지)", () => {
-  it("nCoreOverride 3 → 5로 올림, 복습 칸 2: HIGH H 2문항, 현 진도 3", () => {
+describe("검증관 지적 보강 (5단계·보강)", () => {
+  it("nCoreOverride 3 → 5로 올림, 보강 칸 2: HIGH H 2문항, 현 진도 3", () => {
     const p = planTest({ ...base30, highUnits: ["H"], previous: [], nCoreOverride: 3 });
     expect([p.nCore, p.nReview, p.nCurrent]).toEqual([5, 2, 3]);
     expect(p.review).toEqual([{ source: "HIGH", nodeId: "H", mix: mix(0, 0, 2, 0, 0), questionNums: [] }]);
-  });
-  it("N_core 7(칸 4): HIGH 3 + 오답 X 2개 중 앞 번호 1개만, 뒤 번호는 숙제", () => {
-    const p = planTest({ ...base30, highUnits: ["H"], previous: [pq(6, "A", "LOW", "WRONG"), pq(3, "A", "TOP", "WRONG")], nCoreOverride: 7 });
-    expect(p.review.map((r) => [r.source, r.nodeId, r.questionNums])).toEqual([
-      ["HIGH", "H", []],
-      ["WRONG", "A", [3]],
-    ]);
-    expect(p.review[1].mix).toEqual(mix(0, 0, 0, 0, 1));
-    expect(p.homework.overflowWrong).toEqual([6]);
-    expect([p.nReview, p.nCurrent]).toEqual([4, 3]);
   });
   it("N_core 8(칸 5): HIGH 2단원 → 3 + 2 (둘째 단원 일부만)", () => {
     const p = planTest({ ...base30, highUnits: ["H1", "H2"], previous: [], nCoreOverride: 8 });
@@ -271,41 +289,15 @@ describe("검증관 지적 보강 (5단계·오답지)", () => {
   });
 });
 
-describe("오답지 세부 규칙 (2026-12-15 결정)", () => {
-  it("지난 시험 복습 구간 X도 넣되, 이번 HIGH 보강 단원(H)의 X는 빼서 숙제로: N_core 12(칸 9) → H 3 + A [2], [7] / H의 5번은 숙제", () => {
-    const previous = [pq(2, "A", "MID", "WRONG"), pq(5, "H", "MID", "WRONG"), pq(7, "A", "HIGH", "WRONG"), pq(8, "B", "MID", "TIME_OUT")];
-    const p = planTest({ ...base30, highUnits: ["H"], previous, nCoreOverride: 12 });
-    expect(p.review.map((r) => [r.source, r.nodeId, r.questionNums])).toEqual([
-      ["HIGH", "H", []],
-      ["WRONG", "A", [2]],
-      ["WRONG", "A", [7]],
-    ]);
-    expect(p.homework).toEqual({ timeOut: [8], calcError: [], overflowWrong: [5] });
-  });
-  it("HIGH 단원이 칸 부족으로 일부(2문항)만 들어가도 그 단원 X는 빼서 숙제로: N_core 5(칸 2)", () => {
-    const p = planTest({ ...base30, highUnits: ["H"], previous: [pq(3, "H", "MID", "WRONG")], nCoreOverride: 5 });
-    expect(p.review).toEqual([{ source: "HIGH", nodeId: "H", mix: mix(0, 0, 2, 0, 0), questionNums: [] }]);
-    expect(p.homework.overflowWrong).toEqual([3]);
-  });
-  it("HIGH 단원이 칸이 없어 이번에 빠지면(4번째 단원) 그 단원 X는 오답지에 들어간다", () => {
-    const p = planTest({ ...base30, highUnits: ["H1", "H2", "H3", "H4"], previous: [pq(4, "H4", "MID", "WRONG")], nCoreOverride: 13 });
-    expect(p.review.map((r) => [r.source, r.nodeId])).toEqual([
-      ["HIGH", "H1"],
-      ["HIGH", "H2"],
-      ["HIGH", "H3"],
-      ["WRONG", "H4"],
-    ]);
-    expect(p.homework.overflowWrong).toEqual([]);
-  });
-});
-
-describe("PRD F2 예시 (결손 체크 → 개념 설명 날 150분)", () => {
-  it("기본 학생 150분: N_core 31, 판별식 HIGH 3 + 오답 5 = 복습 8, 현 진도 23 → 중 버튼 2.3/6.9/9.2/4.6 → 2·7·9·5·0", () => {
+describe("PRD F2 예시 (결손 체크 → 개념 설명 날, 오답 복습 있음)", () => {
+  it("기본 학생 180 − 15 − 30 = 135분: 8100/246 = 32.93 × 0.85 = 27.99 → 28, 판별식 HIGH 3 + 현 진도 25 → 2.5/7.5/10/5 → 동점 .5는 하에 → 3·7·10·5·0", () => {
     const previous = [4, 9, 13, 18, 22].map((n, i) => pq(n, i < 2 ? "Q1" : "Q2", "MID", "WRONG"));
-    const p = planTest({ ...base30, minutes: solvingMinutes(180, true), highUnits: ["D"], previous });
-    expect(p.nCore).toBe(31);
-    expect([p.nReview, p.nCurrent]).toEqual([8, 23]);
-    expect(p.current).toEqual(mix(2, 7, 9, 5, 0));
+    const p = planTest({ ...base30, minutes: solvingMinutes(180, true, reviewMinutesFor(previous)), highUnits: ["D"], previous });
+    expect(p.minutes).toBe(135);
+    expect(p.nCore).toBe(28);
+    expect([p.nReview, p.nCurrent]).toEqual([3, 25]);
+    expect(p.current).toEqual(mix(3, 7, 10, 5, 0));
+    expect(p.retry).toHaveLength(5);
   });
 });
 
@@ -492,7 +484,7 @@ describe("나중 관찰 우선·대기열 반영 (2026-12-15 결정)", () => {
   it("해소 예정이 아닌 id를 골라도 무시", () => {
     expect(applyPendingWeakness(queue, { resolve: ["h2"], requeue: [] }, ["h1", "h2"]).resolveIds).toEqual(["h2"]);
   });
-  it("유일한 HIGH 약점이 해소 예정 → 보강 단원 없음 → 복습은 오답만", () => {
+  it("유일한 HIGH 약점이 해소 예정 → 보강 단원 없음 → 본 시험은 현 진도만, 오답은 복습 시간 retry로", () => {
     const one = [{ id: "h", nodeId: "H", priority: "HIGH" as const }];
     const r = applyPendingWeakness(one, { resolve: ["h"], requeue: [] });
     const units = highReviewUnits({
@@ -501,7 +493,9 @@ describe("나중 관찰 우선·대기열 반영 (2026-12-15 결정)", () => {
     });
     expect(units).toEqual([]);
     const p = planTest({ ...base30, highUnits: units, previous: [pq(4, "A", "MID", "WRONG")], nCoreOverride: 12 });
-    expect(p.review.map((x) => [x.source, x.nodeId, x.questionNums])).toEqual([["WRONG", "A", [4]]]);
+    expect(p.review).toEqual([]);
+    expect(p.nCurrent).toBe(12);
+    expect(p.retry.map((q) => q.questionNum)).toEqual([4]);
   });
 });
 

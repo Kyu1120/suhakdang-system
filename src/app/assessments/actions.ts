@@ -11,10 +11,12 @@ import {
   type FormState,
   type WeightSnapshot,
 } from "@/lib/assessment-input";
-import { DifficultySchema, DomainSchema, LEARNED_WEIGHT_KEYS, SIGMA_KEY_OF, STREAK_FIELD, SectionSchema, type Domain, type LearnedWeightKey } from "@/lib/domain";
+import { DifficultySchema, DomainSchema, LEARNED_WEIGHT_KEYS, REVIEW_MINUTES, SIGMA_KEY_OF, STREAK_FIELD, SectionSchema, type Domain, type LearnedWeightKey } from "@/lib/domain";
 import { GradingUndoSchema, parseGradingUndo, type GradingUndo } from "@/lib/grading-undo";
 import { CONCEPT_KEY, evaluateAssessment, type LearnedState } from "@/lib/engine/evaluate";
 import { generatePrescription, savePrescription } from "@/lib/prescription";
+import { getLatestGraded } from "@/lib/queries";
+import { buildRetrySheet, markRetry, parseRetrySheet } from "@/lib/retry-sheet";
 
 // 선생님 1인 로컬 도구라 인증이 없다. 외부 배포 시 여기서 권한 검사를 추가해야 한다.
 
@@ -47,6 +49,9 @@ export async function createAssessment(_prev: FormState, formData: FormData): Pr
   if (found !== reviewIds.length) return { message: "복습 단원을 다시 선택해 주세요." };
 
   const planned = buildQuestions(input, targetNodeId);
+  // 수업 앞 오답 복습: 이 영역에서 가장 최근에 채점한 시험의 X·T·C (2026-12-16 결정, 다른 영역 오답은 넣지 않는다 §3.1)
+  const latest = await getLatestGraded(student.id, input.domain);
+  const retry = latest ? buildRetrySheet(latest.id, latest.questions) : null;
   const reviewCount = planned.filter((q) => q.section === "REVIEW").length;
   const currentCount = planned.filter((q) => q.section === "CURRENT").length;
 
@@ -60,6 +65,8 @@ export async function createAssessment(_prev: FormState, formData: FormData): Pr
       reviewCount,
       currentCount,
       predictedScore: student[CONCEPT_KEY[input.domain]],
+      reviewMinutes: retry ? REVIEW_MINUTES : 0,
+      retrySheet: retry ? JSON.stringify(retry) : null,
       questions: { create: planned.map((q) => ({ ...q, status: "CORRECT" })) },
     },
     select: { id: true },
@@ -80,6 +87,7 @@ export async function gradeAssessment(_prev: FormState, formData: FormData): Pro
     assessmentId: formData.get("assessmentId"),
     statuses,
     checkedPrereqIds: formData.getAll("checkedPrereqIds").map(String),
+    retryAgain: formData.getAll("retryAgain").map(Number),
     actualMinutes: String(formData.get("actualMinutes") ?? ""),
   });
   if (!parsed.success) return { message: "입력값을 확인해 주세요.", fieldErrors: zodFieldErrors(parsed.error) };
@@ -101,6 +109,11 @@ export async function gradeAssessment(_prev: FormState, formData: FormData): Pro
   const allowedPrereqs = new Set(assessment.targetNode.prerequisites.map((p) => p.id));
   const checked = [...new Set(input.checkedPrereqIds)];
   if (checked.some((id) => !allowedPrereqs.has(id))) return { message: "선수 단원 체크 값이 올바르지 않습니다." };
+
+  // 오답 복습: 다시 틀린 번호는 이 시험 오답 학습지의 번호여야 한다
+  const retrySheet = parseRetrySheet(assessment.retrySheet);
+  const retryNums = new Set(retrySheet?.items.map((it) => it.questionNum) ?? []);
+  if (input.retryAgain.some((n) => !retryNums.has(n))) return { message: "오답 복습 표시 값이 올바르지 않습니다. 새로고침 후 다시 채점해 주세요." };
 
   const statusByNum = new Map(input.statuses.map((s) => [s.questionNum, s.status]));
   if (statusByNum.size !== assessment.questions.length || assessment.questions.some((q) => !statusByNum.has(q.questionNum))) {
@@ -174,6 +187,7 @@ export async function gradeAssessment(_prev: FormState, formData: FormData): Pro
       aiPrescriptionJson: assessment.aiPrescriptionJson,
       prescriptionSource: assessment.prescriptionSource,
       approvalStatus: assessment.approvalStatus,
+      retrySheet: assessment.retrySheet,
     },
   };
 
@@ -190,6 +204,8 @@ export async function gradeAssessment(_prev: FormState, formData: FormData): Pro
         coreWeightedScore: result.coreWeightedScore,
         checkedPrereqIds: JSON.stringify(checked),
         weightSnapshot: JSON.stringify(snapshot),
+        // 오답 복습 결과: 다시 틀린 문항 = 숙제. 가중치에는 쓰지 않는다 (2026-12-16 결정)
+        ...(retrySheet ? { retrySheet: JSON.stringify(markRetry(retrySheet, input.retryAgain)) } : {}),
       },
     });
     if (claim.count !== 1) return false;
@@ -280,6 +296,7 @@ export async function undoGrading(_prev: FormState, formData: FormData): Promise
         aiPrescriptionJson: undo.assessment.aiPrescriptionJson,
         prescriptionSource: undo.assessment.prescriptionSource,
         approvalStatus: undo.assessment.approvalStatus,
+        ...(undo.assessment.retrySheet !== undefined ? { retrySheet: undo.assessment.retrySheet } : {}),
       },
     });
     if (claim.count !== 1) return false;

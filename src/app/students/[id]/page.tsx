@@ -93,7 +93,7 @@ async function Profile({
             <button type="submit" className="rounded-md px-2 py-1 text-xs font-semibold text-indigo-700 ring-1 ring-indigo-300 hover:bg-indigo-50">
               저장
             </button>
-            <span className="text-xs text-slate-400">이 시간 동안 풀 수 있는 만큼 문항 수를 정합니다 (1:1 개념 설명 날은 {CONCEPT_EXPLANATION_MINUTES}분 빼고)</span>
+            <span className="text-xs text-slate-400">이 시간 동안 풀 수 있는 만큼 문항 수를 정합니다 (지난 시험 오답이 있으면 앞 15분은 오답 복습, 1:1 개념 설명 날은 {CONCEPT_EXPLANATION_MINUTES}분 더 빼고)</span>
             {query.classMinutesSaved === "1" && <span className="text-xs font-semibold text-emerald-700">저장했습니다 · 다음 처방전부터 반영</span>}
             {query.classMinutesError === "1" && <span className="text-xs font-semibold text-red-600">30~{MINUTES_INPUT_MAX}분 사이 정수로 입력하세요</span>}
           </form>

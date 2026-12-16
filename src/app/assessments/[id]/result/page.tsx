@@ -1,7 +1,8 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, CheckCircle2, ClipboardCheck } from "lucide-react";
+import { ArrowLeft, CheckCircle2, ClipboardCheck, NotebookPen } from "lucide-react";
+import { parseRetrySheet, retryHomework } from "@/lib/retry-sheet";
 import { getAssessmentResult, getCurriculumOptions, getFollowingAssessment } from "@/lib/queries";
 import { approvalOptions, loadContext, parsePrescription } from "@/lib/prescription";
 import { parseSnapshot } from "@/lib/assessment-input";
@@ -46,6 +47,8 @@ async function Result({
   const snapshot = parseSnapshot(a.weightSnapshot);
   const pending = a.status === "GRADED" && a.approvalStatus === "PENDING";
   const closed = a.status === "CLOSED";
+  const retry = parseRetrySheet(a.retrySheet);
+  const homework = retryHomework(retry);
 
   return (
     <div className="space-y-6">
@@ -63,6 +66,19 @@ async function Result({
           {a.targetNode.gradeLevel} · {a.targetNode.unitName} · {a.gradedAt ? `${formatDate(a.gradedAt)} 채점` : ""}
         </p>
       </div>
+
+      {retry && (
+        <section aria-label="오답 복습 결과" className="rounded-xl bg-amber-50 px-5 py-4 text-sm ring-1 ring-amber-200">
+          <h2 className="flex items-center gap-1.5 font-semibold text-amber-950">
+            <NotebookPen className="size-4" aria-hidden /> 수업 앞 오답 복습 · {retry.items.length}문항 중 다시 틀림 {homework.length}
+          </h2>
+          <p className="mt-1 text-amber-900">
+            {homework.length > 0
+              ? `숙제: 지난 시험 ${homework.map((h) => `${h.questionNum}번(${h.unitName})`).join(", ")}`
+              : "모두 다시 맞혔습니다. 숙제 없음."}
+          </p>
+        </section>
+      )}
 
       {query.regenerated === "1" && (
         <p role="status" className="flex items-center gap-2 rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-800 ring-1 ring-emerald-200">
@@ -110,7 +126,9 @@ async function Approval({ assessmentId, rx }: { assessmentId: string; rx: NonNul
         nCore: rx.plan.nCore,
         resolve: rx.weaknessUpdate.resolve,
         wrongMode: rx.plan.wrongMode,
-        wrongCount: rx.plan.review.filter((r) => r.source === "WRONG").length,
+        reviewMinutes: rx.plan.reviewMinutes,
+        // 옛 처방전은 시험 안 오답지(WRONG 줄), 새 처방전은 수업 앞 오답 복습 학습지
+        wrongCount: rx.plan.retry.length + rx.plan.review.filter((r) => r.source === "WRONG").length,
       }}
       allowed={allowed}
       suggestions={suggestions}

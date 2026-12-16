@@ -195,6 +195,13 @@ model Assessment {
   approvalStatus      String  @default("PENDING") // "PENDING" | "APPROVED" | "MODIFIED"
   teacherOverrideNote String?
 
+  sheetTitle      String? // 가져온 매쓰플랫 학습지 제목 (예: "경우의 수와 확률 (중)")
+  sheetImportedAt DateTime? // 학습지를 가져온 시각
+
+  // 수업 앞 오답 복습 (CLAUDE.md §3.7, 2026-12-16 결정): 지난 시험 X·T·C를 매쓰플랫 오답 학습지로 다시 푼다. 가중치에는 쓰지 않는다.
+  reviewMinutes Int     @default(0) // 오답 복습 시간(분). 다시 풀 문항이 없으면 0. allocatedMinutes(본 시험 시간)에 포함되지 않는다
+  retrySheet    String? // 오답 학습지 JSON: 출처 시험·문항(번호·단원·난이도·지난 결과)·다시 틀렸는지(채점 때 기록)
+
   scheduledFor DateTime? // 수업 예정일 (대시보드 '오늘 수업' 조회용)
   gradedAt     DateTime? // 채점 완료 시각
   createdAt    DateTime  @default(now())
@@ -217,6 +224,8 @@ model QuestionResult {
   nodeId       String // 해당 문항의 출제 단원 (복합 시험 영역 분리 집계 기준)
   difficulty   String // "LOW" | "MID" | "HIGH"
   status       String @default("CORRECT") // "CORRECT" | "WRONG" | "TIME_OUT" | "CALC_ERROR"
+  typeName     String? // 매쓰플랫 학습지의 유형명 (학습지 가져오기, CLAUDE.md §3.11)
+  typeSource   String? // 매쓰플랫 학습지의 출처 줄 (예: "교과서 - 비상, 180p ...")
 
   assessment Assessment     @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
   node       CurriculumNode @relation(fields: [nodeId], references: [id])

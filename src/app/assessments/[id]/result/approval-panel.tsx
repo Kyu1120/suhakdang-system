@@ -17,12 +17,14 @@ export type ApprovalDefaults = {
   minutes: number;
   /** 학생 수업 시간(분) */
   classMinutes: number;
+  /** 수업 앞 오답 복습 시간(분, 0 또는 15) */
+  reviewMinutes: number;
   nCore: number;
   /** 해소 예정 약점 단원 (기본 체크) */
   resolve: { id: string; unitName: string; gradeLevel: string; score: number }[];
   /** 오답 출제 방식 (같은 문제 / 쌍둥이) */
   wrongMode: WrongMode;
-  /** 다음 시험에 들어가는 지난 시험 오답 수 (0이면 선택지를 숨긴다) */
+  /** 오답 복습 시간에 다시 풀 지난 시험 문항 수 (0이면 선택지를 숨긴다) */
   wrongCount: number;
 };
 
@@ -78,7 +80,7 @@ export function ApprovalPanel({
       {defaults.wrongCount > 0 && (
         <fieldset className="mt-4 flex flex-wrap items-center gap-4 text-sm text-slate-700">
           <legend className="sr-only">오답 출제 방식</legend>
-          <span className="text-slate-500">지난 시험 오답 {defaults.wrongCount}문항을</span>
+          <span className="text-slate-500">오답 복습 학습지 {defaults.wrongCount}문항을</span>
           {WRONG_MODES.map((m) => (
             <label key={m} className="flex items-center gap-1.5">
               <input type="radio" name="wrongModeChoice" value={m} checked={wrongMode === m} onChange={() => setWrongMode(m)} className="size-4 accent-indigo-600" />
@@ -166,7 +168,7 @@ export function ApprovalPanel({
               </select>
             </label>
             <label className="text-sm text-slate-700">
-              풀이 시간 (분) <span className="text-xs text-slate-400">(수업 {defaults.classMinutes}분 · 개념 설명 체크 시 −{CONCEPT_EXPLANATION_MINUTES}분)</span>
+              본 시험 풀이 시간 (분) <span className="text-xs text-slate-400">(수업 {defaults.classMinutes}분{defaults.reviewMinutes > 0 && ` − 오답 복습 ${defaults.reviewMinutes}분`} · 개념 설명 체크 시 −{CONCEPT_EXPLANATION_MINUTES}분)</span>
               <input
                 name="minutes"
                 type="number"
@@ -213,7 +215,7 @@ export function ApprovalPanel({
               defaultChecked={defaults.needsConceptExplanation}
               // 개념 설명 날은 풀이 시간이 30분 줄어든다 (§3.7)
               onChange={(e) => {
-                setMinutes(solvingMinutes(defaults.classMinutes, e.target.checked));
+                setMinutes(solvingMinutes(defaults.classMinutes, e.target.checked, defaults.reviewMinutes));
                 setNCore("");
               }}
               className="size-4 accent-violet-600"
