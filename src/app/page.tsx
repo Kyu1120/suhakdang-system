@@ -3,16 +3,19 @@ import Link from "next/link";
 import { io } from "next/cache";
 import { after } from "next/server";
 import { ensureDailyBackup } from "@/lib/backup";
-import { CalendarClock, CheckCircle2, Hourglass } from "lucide-react";
+import { AlertTriangle, CalendarClock, CheckCircle2, Hourglass } from "lucide-react";
+import { loadPendingApprovals } from "@/lib/prescription-status";
+import { DECISION_LABEL } from "@/lib/prescription-labels";
+import { BulkApprove } from "./bulk-approve";
 import { getScheduleBoard } from "@/lib/queries";
 import { addDays, formatDateKey, nextClassDate, preparedTestDay, sessionPhase, toDateKey } from "@/lib/schedule";
 import { CancelledNote, TaskBlock, boardSessions, scheduleInputs, studentWork, type BoardSession } from "@/components/schedule-board";
 
 /** 오늘 중심 대시보드 (2026-12-16 결정): 수업 끝난 뒤 할 일 → 오늘 수업 → 다음 수업일 미리 준비 */
-export default function DashboardPage() {
+export default function DashboardPage(props: PageProps<"/">) {
   return (
     <Suspense fallback={<p className="text-sm text-slate-500">불러오는 중…</p>}>
-      <Today />
+      <Today searchParams={props.searchParams} />
     </Suspense>
   );
 }
@@ -24,9 +27,15 @@ const PHASE_STYLE = {
   ENDED: "bg-indigo-100 text-indigo-800",
 } as const;
 
-async function Today() {
+async function Today({ searchParams }: { searchParams: PageProps<"/">["searchParams"] }) {
+  const { bulk } = await searchParams;
   // 현재 시각은 요청마다 새로 읽는다 (Cache Components: io() 뒤에서 new Date())
   await io();
+  // 승인 대기 처방: 낡은 것은 먼저 자동으로 다시 만들고 무난 / 예외로 나눈다 (§3.12)
+  const approvals = await loadPendingApprovals();
+  const routine = approvals.filter((x) => x.routine && x.rx);
+  const exceptions = approvals.filter((x) => !x.routine);
+  const [bulkApproved, bulkSkipped] = typeof bulk === "string" ? bulk.split("-").map(Number) : [NaN, NaN];
   after(() => ensureDailyBackup()); // 하루 한 번 자동 백업 (응답을 늦추지 않게 뒤에서)
   const now = new Date();
   const today = toDateKey(now);
@@ -82,6 +91,51 @@ async function Today() {
         <p role="status" className="rounded-lg bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900 ring-1 ring-amber-200">
           오늘은 학원 휴무일입니다{holiday.note && ` · ${holiday.note}`}
         </p>
+      )}
+
+      {Number.isFinite(bulkApproved) && (
+        <p role="status" className="flex items-center gap-2 rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-800 ring-1 ring-emerald-200">
+          <CheckCircle2 className="size-4" aria-hidden /> 처방 {bulkApproved}개를 승인했습니다.
+          {bulkSkipped > 0 && ` ${bulkSkipped}개는 그사이 기준이 바뀌었거나 예외라 건너뛰었습니다. 아래 '직접 확인할 처방'에서 보세요.`}
+        </p>
+      )}
+
+      {approvals.length > 0 && (
+        <section aria-labelledby="approval-heading" className="space-y-3">
+          <h2 id="approval-heading" className="text-base font-semibold text-slate-900">
+            처방전 승인 <span className="text-sm font-normal text-slate-500">(바로 승인 {routine.length} · 직접 확인 {exceptions.length})</span>
+          </h2>
+          {routine.length > 0 && (
+            <BulkApprove
+              items={routine.map(({ row, rx }) => ({
+                id: row.id,
+                studentName: row.student.name,
+                unit: row.targetNode.unitName,
+                decision: DECISION_LABEL[rx!.decision],
+                next: `${rx!.transition.testTargetNode.unitName} 본 시험 ${rx!.plan.nCore}문항${rx!.plan.retry.length ? ` · 오답 복습 ${rx!.plan.retry.length}문항` : ""}`,
+                score: `${Math.round((row.coreWeightedScore ?? 0) * 100)}%`,
+              }))}
+            />
+          )}
+          {exceptions.length > 0 && (
+            <ul className="space-y-2">
+              {exceptions.map(({ row, reasons }) => (
+                <li key={row.id}>
+                  <Link
+                    href={`/assessments/${row.id}/result`}
+                    className="block rounded-xl bg-amber-50 px-4 py-3 text-sm ring-1 ring-amber-200 hover:bg-amber-100"
+                  >
+                    <span className="flex flex-wrap items-center gap-2 font-semibold text-amber-950">
+                      <AlertTriangle className="size-4" aria-hidden /> 직접 확인 · {row.student.name}
+                      <span className="font-normal text-amber-800">{row.targetNode.unitName}</span>
+                    </span>
+                    <span className="mt-1 block text-xs text-amber-900">{reasons.join(" · ")}</span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       )}
 
       {students.length === 0 && (

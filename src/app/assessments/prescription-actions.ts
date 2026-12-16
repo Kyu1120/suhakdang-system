@@ -2,6 +2,7 @@
 
 import { buildRetrySheet } from "@/lib/retry-sheet";
 import { ensureDailyBackup } from "@/lib/backup";
+import { approvalSelect, ensureFreshPrescription, staleReason, triageRow } from "@/lib/prescription-status";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
@@ -14,8 +15,6 @@ import {
   NODE_FIELD,
   RETRY_FIELD,
   allowedDecisions,
-  currentQueueSignature,
-  laterCheckedNodeIds,
   fallbackGuide,
   generatePrescription,
   loadContext,
@@ -32,32 +31,17 @@ async function pendingAssessment(id: string) {
   const a = await prisma.assessment.findUnique({ where: { id }, select: { id: true, studentId: true, status: true, approvalStatus: true, aiPrescriptionJson: true, gradedAt: true } });
   if (!a) return { error: "시험을 찾을 수 없습니다." } as const;
   if (a.status !== "GRADED" || a.approvalStatus !== "PENDING") return { error: "이미 승인·수정이 끝난 처방전입니다." } as const;
+  // §3.7·§3.12: 처방전을 만든 뒤 기준이 바뀌었으면 확정하지 않는다 (호출한 쪽이 자동으로 다시 만든다)
+  const stale = await staleReason(a);
   const rx = parsePrescription(a.aiPrescriptionJson);
-  // 채점 뒤 처방 저장이 실패하면 이 칸에는 이 시험을 출제한 지난 처방이 남는다 → 확정할 수 없다
-  if (!rx || !a.gradedAt || new Date(rx.generatedAt) < a.gradedAt) return { error: "처방전이 없습니다. [처방전 다시 생성]을 눌러 주세요." } as const;
-  // §3.7: 처방전을 만든 뒤 다른 시험의 채점·승인으로 약점 대기열이 바뀌었으면 확정하지 않는다
-  if (rx.queueSig === undefined || rx.queueSig !== (await currentQueueSignature(a.studentId))) {
-    return { error: "처방전을 만든 뒤 약점 대기열이 바뀌었습니다. [처방전 다시 생성]을 눌러 현재 기준으로 다시 확인해 주세요." } as const;
-  }
-  // 처방전을 만든 뒤 다른 채점을 취소했으면 그 채점의 가중치로 계산한 처방이다
-  const undoneAt = (await prisma.student.findUnique({ where: { id: a.studentId }, select: { gradingUndoneAt: true } }))?.gradingUndoneAt;
-  if (undoneAt && undoneAt > new Date(rx.generatedAt)) {
-    return { error: "처방전을 만든 뒤 다른 시험의 채점을 취소했습니다. [처방전 다시 생성]을 눌러 현재 가중치로 다시 확인해 주세요." } as const;
-  }
-  // 처방전을 만든 뒤 가중치를 보정했으면 문항 수·판정 근거가 바뀌었으므로 낡은 처방이다
-  if ((await prisma.weightAdjustment.count({ where: { studentId: a.studentId, createdAt: { gt: new Date(rx.generatedAt) } } })) > 0) {
-    return { error: "처방전을 만든 뒤 가중치를 보정했습니다. [처방전 다시 생성]을 눌러 보정한 값으로 다시 확인해 주세요." } as const;
-  }
-  // 이미 HIGH인 단원이 다른 시험에서 다시 결손 체크되면 서명은 그대로지만, 나중 관찰이 이기므로 이 처방의 해소·순환은 낡았다
-  const touched = new Set(rx.weaknessUpdate.resolve.map((w) => w.nodeId));
-  if (rx.weaknessUpdate.requeue.length) {
-    const rows = await prisma.weaknessQueue.findMany({ where: { id: { in: rx.weaknessUpdate.requeue } }, select: { nodeId: true } });
-    rows.forEach((r) => touched.add(r.nodeId));
-  }
-  if (touched.size && (await laterCheckedNodeIds(a.studentId, a.id, a.gradedAt)).some((n) => touched.has(n))) {
-    return { error: "처방전을 만든 뒤 다른 시험에서 결손 체크된 단원이 있습니다. [처방전 다시 생성]을 눌러 현재 기준으로 다시 확인해 주세요." } as const;
-  }
+  if (stale || !rx) return { stale: stale ?? "처방전 없음" } as const;
   return { a, rx } as const;
+}
+
+/** 낡은 처방이면 현재 기준으로 다시 만들고 결과 화면으로 돌려보낸다 (선생님이 바뀐 내용을 보고 다시 확정) */
+async function regenerateStale(id: string): Promise<never> {
+  await ensureFreshPrescription(id);
+  redirect(`/assessments/${id}/result`);
 }
 
 /** 처방전 다시 생성 (AI 재호출, 승인 전에만) */
@@ -171,12 +155,48 @@ export async function approvePrescription(_prev: FormState, formData: FormData):
   if (!wrongMode.success) return { message: "오답 출제 방식을 골라 주세요." };
   const p = await pendingAssessment(id);
   if ("error" in p) return { message: p.error };
+  if ("stale" in p) return regenerateStale(id);
   ensureDailyBackup(); // 그날 첫 변경 전 백업 (CLAUDE.md §3.10)
   // 오답 출제 방식은 문항 수·구성에 영향이 없어 [승인]에서도 고를 수 있다 (매쓰플랫 오답 학습지를 만드는 방법만 다르다)
   const final: Prescription = { ...p.rx, plan: { ...p.rx.plan, wrongMode: wrongMode.data } };
   const nextId = await commit(id, "APPROVED", p.rx, final, null, null);
   if (!nextId) return { message: "이미 승인·수정이 끝난 처방전입니다." };
   redirect(`/students/${p.a.studentId}?approved=${nextId}`);
+}
+
+/**
+ * [선택한 처방 모두 승인] — 대시보드의 무난한 처방을 한 번에 확정 (§3.12, 2026-12-16 결정)
+ * 한 건씩 다시 확인한다: 그사이 낡았으면 자동으로 다시 만들고 건너뛰며(다시 만든 처방은 예외라 직접 확인),
+ * 예외로 바뀌었으면 건너뛴다. 오답 출제 방식은 처방전 값(기본 같은 문제)을 그대로 쓴다.
+ */
+export async function approveRoutine(_prev: FormState, formData: FormData): Promise<FormState> {
+  const ids = [...new Set(formData.getAll("assessmentId").map(String).filter(Boolean))];
+  if (ids.length === 0) return { message: "승인할 처방을 골라 주세요." };
+  ensureDailyBackup(); // 그날 첫 변경 전 백업 (CLAUDE.md §3.10)
+  let approved = 0;
+  let skipped = 0;
+  // 채점 순서대로 확정한다 (같은 학생의 앞 처방 확정으로 뒤 처방이 낡으면 다시 만들고 건너뛴다)
+  const order = await prisma.assessment.findMany({ where: { id: { in: ids } }, select: { id: true }, orderBy: { gradedAt: "asc" } });
+  for (const { id } of order) {
+    const p = await pendingAssessment(id);
+    if ("error" in p) {
+      skipped++;
+      continue;
+    }
+    if ("stale" in p) {
+      await ensureFreshPrescription(id);
+      skipped++;
+      continue;
+    }
+    const row = await prisma.assessment.findUnique({ where: { id }, select: approvalSelect });
+    if (!row || !triageRow(row).routine) {
+      skipped++;
+      continue;
+    }
+    if (await commit(id, "APPROVED", p.rx, p.rx, null, null)) approved++;
+    else skipped++;
+  }
+  redirect(`/?bulk=${approved}-${skipped}`);
 }
 
 const ModifySchema = z.object({
@@ -215,6 +235,7 @@ export async function modifyPrescription(_prev: FormState, formData: FormData): 
 
   const p = await pendingAssessment(input.assessmentId);
   if ("error" in p) return { message: p.error };
+  if ("stale" in p) return regenerateStale(input.assessmentId);
   const rx = p.rx;
 
   const ctx = await loadContext(input.assessmentId);

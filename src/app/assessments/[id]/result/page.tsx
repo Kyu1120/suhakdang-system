@@ -1,7 +1,9 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, CheckCircle2, ClipboardCheck, NotebookPen } from "lucide-react";
+import { ArrowLeft, CheckCircle2, ClipboardCheck, NotebookPen, RefreshCw } from "lucide-react";
+import { connection } from "next/server";
+import { ensureFreshPrescription } from "@/lib/prescription-status";
 import { parseRetrySheet, retryHomework } from "@/lib/retry-sheet";
 import { getAssessmentResult, getCurriculumOptions, getFollowingAssessment } from "@/lib/queries";
 import { approvalOptions, loadContext, parsePrescription } from "@/lib/prescription";
@@ -28,6 +30,9 @@ async function Result({
   searchParams: PageProps<"/assessments/[id]/result">["searchParams"];
 }) {
   const [{ id }, query] = await Promise.all([params, searchParams]);
+  // 낡은 처방(만든 뒤 기준이 바뀐 처방)이면 현재 기준으로 자동으로 다시 만든다 (§3.12, 2026-12-16 결정)
+  await connection();
+  await ensureFreshPrescription(id);
   const a = await getAssessmentResult(id);
   if (!a) notFound();
   if (a.status === "PRESCRIBED") {
@@ -66,6 +71,13 @@ async function Result({
           {a.targetNode.gradeLevel} · {a.targetNode.unitName} · {a.gradedAt ? `${formatDate(a.gradedAt)} 채점` : ""}
         </p>
       </div>
+
+      {pending && rx?.autoRegenerated && (
+        <p role="status" className="flex items-start gap-2 rounded-lg bg-sky-50 px-4 py-3 text-sm text-sky-900 ring-1 ring-sky-200">
+          <RefreshCw className="mt-0.5 size-4 shrink-0" aria-hidden />
+          처방전을 만든 뒤 기준이 바뀌어({rx.autoRegenerated}) 현재 기준으로 자동으로 다시 만들었습니다. 바뀐 내용을 확인한 뒤 승인해 주세요.
+        </p>
+      )}
 
       {retry && (
         <section aria-label="오답 복습 결과" className="rounded-xl bg-amber-50 px-5 py-4 text-sm ring-1 ring-amber-200">

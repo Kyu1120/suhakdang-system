@@ -136,6 +136,8 @@ export const PrescriptionSchema = z.object({
   queueSig: z.string().optional(),
   /** 확정된 시험에만: 실제로 해소 확정된 약점 단원 이름 ([수정]에서 체크를 풀면 제안과 다르다) */
   confirmedResolve: z.array(z.string()).optional(),
+  /** 기준이 바뀌어 시스템이 자동으로 다시 만든 처방이면 그 이유 (§3.12). 이런 처방은 예외로 한 번 직접 확인한다 */
+  autoRegenerated: z.string().optional(),
 });
 export type Prescription = z.infer<typeof PrescriptionSchema>;
 
