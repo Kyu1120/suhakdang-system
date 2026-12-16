@@ -76,6 +76,46 @@ model Student {
   nodeMasteries     StudentNodeMastery[]
   teacherFeedbacks  TeacherFeedback[]
   weightAdjustments WeightAdjustment[]
+  schedules         StudentSchedule[]
+  scheduleChanges   ScheduleException[]
+}
+
+// ─────────────────────────────────────────────
+// 수업 일정 (2026-12-16 결정: 요일별 고정 시간 + 날짜별 예외, 수업 길이는 Student.classMinutes)
+// ─────────────────────────────────────────────
+
+/** 매주 고정 수업: 요일마다 시작 시각 하나 */
+model StudentSchedule {
+  id        String  @id @default(cuid())
+  studentId String
+  student   Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  weekday   Int // 0=일, 1=월 … 6=토
+  startTime String // "HH:MM" (24시간)
+
+  @@unique([studentId, weekday])
+}
+
+/** 날짜별 예외: 그날 고정 수업 빠짐(CANCEL) / 그날 수업 추가·보강(EXTRA). 시간 변경 = CANCEL + EXTRA */
+model ScheduleException {
+  id        String   @id @default(cuid())
+  studentId String
+  student   Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  date      String // "YYYY-MM-DD" (학원 현지 날짜)
+  kind      String // "CANCEL" | "EXTRA"
+  startTime String? // EXTRA일 때 "HH:MM"
+  note      String?
+  createdAt DateTime @default(now())
+
+  @@index([date])
+  @@index([studentId, date])
+}
+
+/** 학원 휴무일 (2026-12-16 결정): 그날은 모든 학생의 고정 수업이 빠진다. 그날 따로 적은 보강·추가 수업은 남는다 */
+model AcademyHoliday {
+  id        String   @id @default(cuid())
+  date      String   @unique // "YYYY-MM-DD"
+  note      String?
+  createdAt DateTime @default(now())
 }
 
 // ─────────────────────────────────────────────

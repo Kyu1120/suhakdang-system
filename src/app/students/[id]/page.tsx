@@ -1,8 +1,11 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, CheckCircle2, ChevronRight, ClipboardCheck, ClipboardPlus } from "lucide-react";
+import { ArrowLeft, CheckCircle2, ChevronRight, ClipboardCheck, ClipboardPlus, FileText } from "lucide-react";
 import { getStudentProfile, parseTags, type StudentProfile } from "@/lib/queries";
+import { WeeklyScheduleForm, ScheduleChangeForm } from "./schedule-editor";
+import { deleteScheduleChange } from "../schedule-actions";
+import { SCHEDULE_CHANGE_LABEL, addMinutes, formatDateKey, toDateKey, type ScheduleChangeKind } from "@/lib/schedule";
 import { DOMAINS, DOMAIN_LABEL, DomainSchema, SIGMA_COLD_START, type Domain, CONCEPT_EXPLANATION_MINUTES, MINUTES_INPUT_MAX, WEIGHT_META } from "@/lib/domain";
 import { DOMAIN_STYLE, formatDate, formatPercent } from "@/lib/ui";
 import { WeightVector } from "@/components/weight-vector";
@@ -95,12 +98,20 @@ async function Profile({
             {query.classMinutesError === "1" && <span className="text-xs font-semibold text-red-600">30~{MINUTES_INPUT_MAX}분 사이 정수로 입력하세요</span>}
           </form>
         </div>
+        <div className="flex flex-wrap gap-2">
+        <Link
+          href={`/students/${student.id}/report`}
+          className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow-sm ring-1 ring-slate-300 hover:bg-slate-50"
+        >
+          <FileText className="size-4" aria-hidden /> 학생 보고서
+        </Link>
         <Link
           href={`/assessments/new?studentId=${student.id}`}
           className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500"
         >
           <ClipboardPlus className="size-4" aria-hidden /> 시험 만들기
         </Link>
+        </div>
       </header>
 
       {pending && (
@@ -151,6 +162,62 @@ async function Profile({
       )}
 
       {latestSnapshot && <GradingResult snapshot={latestSnapshot} highlight={justGraded} />}
+
+      {/* 수업 일정 (2026-12-16 결정: 요일별 고정 시간 + 날짜별 예외) */}
+      <section id="schedule" aria-labelledby="schedule-heading" className="space-y-5 rounded-xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 id="schedule-heading" className="text-base font-semibold text-slate-900">
+            수업 일정
+          </h2>
+          <Link href="/schedule" className="text-sm text-indigo-600 hover:text-indigo-500">
+            시간표 보기
+          </Link>
+        </div>
+        {(query.scheduleSaved === "1" || query.scheduleChanged === "1") && (
+          <p role="status" className="text-sm font-semibold text-emerald-700">
+            {query.scheduleSaved === "1" ? "매주 일정을 저장했습니다." : "날짜별 변경을 반영했습니다."}
+          </p>
+        )}
+        <div>
+          <h3 className="mb-2 text-sm font-semibold text-slate-700">매주 고정 수업</h3>
+          <WeeklyScheduleForm
+            key={student.schedules.map((x) => `${x.weekday}-${x.startTime}`).join(",")}
+            studentId={student.id}
+            classMinutes={student.classMinutes}
+            slots={student.schedules.map((x) => ({ weekday: x.weekday, startTime: x.startTime }))}
+          />
+        </div>
+        <div>
+          <h3 className="mb-2 text-sm font-semibold text-slate-700">날짜별 변경 (결석·휴강 / 보강·추가 수업)</h3>
+          <p className="mb-2 text-xs text-slate-500">수업 시간을 옮기는 날은 결석·휴강과 보강·추가 수업을 같은 날짜로 하나씩 적으세요.</p>
+          {student.scheduleChanges.length > 0 && (
+            <ul className="mb-3 divide-y divide-slate-100 rounded-lg ring-1 ring-slate-200">
+              {student.scheduleChanges.map((c) => (
+                <li key={c.id} className="flex flex-wrap items-center gap-3 px-3 py-2 text-sm">
+                  <span className="w-32 tabular-nums text-slate-700">{formatDateKey(c.date)}</span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-xs font-semibold ${c.kind === "CANCEL" ? "bg-slate-100 text-slate-600" : "bg-sky-100 text-sky-800"}`}
+                  >
+                    {SCHEDULE_CHANGE_LABEL[c.kind as ScheduleChangeKind] ?? c.kind}
+                  </span>
+                  {c.startTime && (
+                    <span className="tabular-nums text-slate-700">
+                      {c.startTime} ~ {addMinutes(c.startTime, student.classMinutes)}
+                    </span>
+                  )}
+                  {c.note && <span className="text-slate-500">{c.note}</span>}
+                  <form action={deleteScheduleChange.bind(null, c.id)} className="ml-auto">
+                    <button type="submit" className="text-xs text-slate-400 hover:text-red-600">
+                      지우기
+                    </button>
+                  </form>
+                </li>
+              ))}
+            </ul>
+          )}
+          <ScheduleChangeForm studentId={student.id} today={toDateKey(new Date())} />
+        </div>
+      </section>
 
       {/* 영역별 진도 */}
       <section aria-labelledby="tracks-heading">

@@ -23,7 +23,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="ko" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
       <body className="flex min-h-full flex-col font-sans">
-        <header className="border-b border-slate-200 bg-white">
+        <header className="border-b border-slate-200 bg-white print:hidden">
           <nav className="mx-auto flex h-14 max-w-6xl items-center gap-6 px-6">
             <Link href="/" className="flex items-center gap-2 font-semibold text-slate-900">
               <GraduationCap className="size-5 text-indigo-600" aria-hidden />
@@ -32,12 +32,21 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             <Link href="/" className="text-sm text-slate-600 hover:text-slate-900">
               대시보드
             </Link>
+            <Link href="/schedule" className="text-sm text-slate-600 hover:text-slate-900">
+              시간표
+            </Link>
             <Link href="/students" className="text-sm text-slate-600 hover:text-slate-900">
               학생 관리
             </Link>
+            <Link href="/insights" className="text-sm text-slate-600 hover:text-slate-900">
+              예측 정확도
+            </Link>
+            <Link href="/backup" className="ml-auto text-sm text-slate-500 hover:text-slate-900">
+              백업
+            </Link>
           </nav>
         </header>
-        <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">{children}</main>
+        <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8 print:max-w-none print:p-0">{children}</main>
       </body>
     </html>
   );

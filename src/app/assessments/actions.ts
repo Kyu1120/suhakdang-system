@@ -1,5 +1,6 @@
 "use server";
 
+import { ensureDailyBackup } from "@/lib/backup";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import {
@@ -83,6 +84,7 @@ export async function gradeAssessment(_prev: FormState, formData: FormData): Pro
   });
   if (!parsed.success) return { message: "입력값을 확인해 주세요.", fieldErrors: zodFieldErrors(parsed.error) };
   const input = parsed.data;
+  ensureDailyBackup(); // 그날 첫 채점 전 백업 (CLAUDE.md §3.10)
 
   const assessment = await prisma.assessment.findUnique({
     where: { id: input.assessmentId },

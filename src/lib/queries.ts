@@ -1,6 +1,13 @@
 import { connection } from "next/server";
 import { prisma } from "./prisma";
-import { DOMAINS, type Domain } from "./domain";
+import { DOMAINS, DomainSchema, type Domain } from "./domain";
+import { toDateKey } from "./schedule";
+import { parseSnapshot } from "./assessment-input";
+import { parsePrescription } from "./prescription";
+import { CONCEPT_KEY } from "./engine/evaluate";
+import { buildUnitReports, type ReportTest } from "./report";
+import type { InsightTest } from "./insights";
+import type { LearnedWeightKey } from "./domain";
 
 // 서버 컴포넌트 전용 DB 조회. cacheComponents 환경이므로 요청 시점에 실행되도록 connection()을 먼저 호출하고,
 // 호출하는 컴포넌트는 <Suspense> 안에서 렌더링한다.
@@ -66,6 +73,9 @@ export async function getStudentProfile(id: string) {
         include: { node: { select: { code: true, domain: true, gradeLevel: true, unitName: true } } },
       },
       weightAdjustments: { orderBy: { createdAt: "desc" }, take: 10 },
+      schedules: { orderBy: { weekday: "asc" } },
+      // 오늘 이후의 날짜별 예외 (지난 예외는 기록으로만 남는다)
+      scheduleChanges: { where: { date: { gte: toDateKey(new Date()) } }, orderBy: [{ date: "asc" }, { createdAt: "asc" }] },
       weaknessQueue: {
         where: { resolved: false },
         orderBy: [{ priority: "asc" }, { queuedAt: "asc" }, { createdAt: "asc" }], // "HIGH" < "NORMAL" 알파벳 순 = HIGH 먼저, 같은 우선순위는 복습 차례 순
@@ -205,20 +215,167 @@ export async function getFollowingAssessment(studentId: string, after: Date) {
 }
 
 /** 메인 대시보드: 재원생별 진도 + 승인 대기 처방전 + 준비된 다음 시험 */
-export async function getDashboard() {
+/**
+ * 스케줄 화면(오늘 대시보드·주간 시간표): 재원생의 매주 일정, 기간 안의 날짜별 예외, 할 일 판단용 시험 (2026-12-16)
+ * from~to는 "YYYY-MM-DD" (양 끝 포함)
+ */
+export async function getScheduleBoard(from: string, to: string) {
   await connection();
+  const [students, holidays] = await Promise.all([findScheduleStudents(from, to), getHolidays(from, to)]);
+  return { students, holidays };
+}
+
+/** 학원 휴무일 (기간 안, 날짜 순) */
+export async function getHolidays(from: string, to: string) {
+  await connection();
+  return prisma.academyHoliday.findMany({ where: { date: { gte: from, lte: to } }, orderBy: { date: "asc" }, select: { id: true, date: true, note: true } });
+}
+
+function findScheduleStudents(from: string, to: string) {
   return prisma.student.findMany({
     where: { isActive: true },
     orderBy: { name: "asc" },
-    include: {
-      algebraNode: { select: progressNodeSelect },
-      geometryNode: { select: progressNodeSelect },
-      statisticsNode: { select: progressNodeSelect },
+    select: {
+      id: true,
+      name: true,
+      grade: true,
+      classMinutes: true,
+      algebraNode: { select: { gradeLevel: true, unitName: true } },
+      geometryNode: { select: { gradeLevel: true, unitName: true } },
+      statisticsNode: { select: { gradeLevel: true, unitName: true } },
+      schedules: { select: { weekday: true, startTime: true } },
+      scheduleChanges: {
+        where: { date: { gte: from, lte: to } },
+        orderBy: { createdAt: "asc" },
+        select: { id: true, date: true, kind: true, startTime: true, note: true },
+      },
       assessments: {
         where: { OR: [{ status: "PRESCRIBED" }, { status: "GRADED", approvalStatus: "PENDING" }] },
         orderBy: { createdAt: "desc" },
-        include: { targetNode: { select: { gradeLevel: true, unitName: true } } },
+        select: {
+          id: true,
+          status: true,
+          createdAt: true,
+          coreCount: true,
+          reviewCount: true,
+          currentCount: true,
+          allocatedMinutes: true,
+          aiPrescriptionJson: true,
+          targetNode: { select: { gradeLevel: true, unitName: true, domain: true } },
+        },
       },
     },
   });
+}
+export type ScheduleBoard = Awaited<ReturnType<typeof getScheduleBoard>>;
+export type ScheduleBoardStudent = ScheduleBoard["students"][number];
+
+
+/** 학생 보고서: 확정(CLOSED)된 시험으로 끝난 단원별 기록을 만든다 (CLAUDE.md §3.9) */
+export async function getStudentReport(id: string) {
+  await connection();
+  const student = await prisma.student.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      name: true,
+      grade: true,
+      algebraNode: { select: { gradeLevel: true, unitName: true } },
+      geometryNode: { select: { gradeLevel: true, unitName: true } },
+      statisticsNode: { select: { gradeLevel: true, unitName: true } },
+    },
+  });
+  if (!student) return null;
+  const closed = await prisma.assessment.findMany({
+    where: { studentId: id, status: "CLOSED", gradedAt: { not: null } },
+    orderBy: { gradedAt: "asc" },
+    select: {
+      id: true,
+      gradedAt: true,
+      coreWeightedScore: true,
+      actualMinutes: true,
+      allocatedMinutes: true,
+      weightSnapshot: true,
+      aiPrescriptionJson: true,
+      targetNode: { select: { id: true, unitName: true, gradeLevel: true } },
+      questions: { select: { status: true } },
+    },
+  });
+  const tests: ReportTest[] = [];
+  for (const a of closed) {
+    const rx = parsePrescription(a.aiPrescriptionJson);
+    const snap = parseSnapshot(a.weightSnapshot);
+    if (!rx || !a.gradedAt) continue; // 옛 형식 처방전은 트랙·판정을 알 수 없어 뺀다
+    const change = snap?.changes[CONCEPT_KEY[rx.trackDomain]];
+    const count = (s: string) => a.questions.filter((q) => q.status === s).length;
+    tests.push({
+      id: a.id,
+      gradedAt: a.gradedAt,
+      trackDomain: rx.trackDomain,
+      decision: rx.decision,
+      targetNode: a.targetNode,
+      score: a.coreWeightedScore ?? rx.score,
+      conceptBefore: change?.before ?? null,
+      conceptAfter: change?.after ?? null,
+      actualMinutes: a.actualMinutes,
+      allocatedMinutes: a.allocatedMinutes,
+      counts: { correct: count("CORRECT"), wrong: count("WRONG"), timeOut: count("TIME_OUT"), calcError: count("CALC_ERROR") },
+    });
+  }
+  return { student, units: buildUnitReports(tests), skipped: closed.length - tests.length };
+}
+
+/** 예측 정확도 점검용: 채점된 시험(GRADED·CLOSED) 기록 (CLAUDE.md §3.10). since가 있으면 그 뒤 채점만 */
+export async function getInsightTests(since: Date | null) {
+  await connection();
+  const rows = await prisma.assessment.findMany({
+    where: { status: { in: ["GRADED", "CLOSED"] }, gradedAt: since ? { gte: since } : { not: null } },
+    orderBy: { gradedAt: "asc" },
+    select: {
+      id: true,
+      domain: true,
+      status: true,
+      approvalStatus: true,
+      gradedAt: true,
+      predictedScore: true,
+      coreWeightedScore: true,
+      allocatedMinutes: true,
+      actualMinutes: true,
+      weightSnapshot: true,
+      aiPrescriptionJson: true,
+      teacherOverrideNote: true,
+      student: { select: { id: true, name: true, targetMastery: true } },
+    },
+  });
+  const targets = new Map<string, number>();
+  const tests: InsightTest[] = rows.map((a) => {
+    targets.set(a.student.id, a.student.targetMastery);
+    const rx = parsePrescription(a.aiPrescriptionJson);
+    const snap = parseSnapshot(a.weightSnapshot);
+    const domain = DomainSchema.catch("ALGEBRA").parse(a.domain);
+    const weights = snap
+      ? (Object.entries(snap.changes) as [LearnedWeightKey, NonNullable<(typeof snap.changes)[LearnedWeightKey]>][]).flatMap(([key, c]) =>
+          c.observed === null ? [] : [{ key, before: c.before, observed: c.observed, shock: c.shock }],
+        )
+      : [];
+    return {
+      id: a.id,
+      studentId: a.student.id,
+      studentName: a.student.name,
+      domain,
+      trackDomain: rx?.trackDomain ?? domain,
+      gradedAt: a.gradedAt!,
+      predicted: a.predictedScore,
+      actual: a.coreWeightedScore,
+      allocatedMinutes: a.allocatedMinutes,
+      actualMinutes: a.actualMinutes,
+      weights,
+      closed: a.status === "CLOSED",
+      modified: a.approvalStatus === "MODIFIED",
+      decision: rx?.decision ?? null,
+      engineDecision: rx?.engine.decision ?? null,
+      note: a.teacherOverrideNote,
+    };
+  });
+  return { tests, targetOf: (studentId: string) => targets.get(studentId) ?? 0.75 };
 }

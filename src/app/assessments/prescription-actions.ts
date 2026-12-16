@@ -1,5 +1,6 @@
 "use server";
 
+import { ensureDailyBackup } from "@/lib/backup";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
@@ -160,6 +161,7 @@ export async function approvePrescription(_prev: FormState, formData: FormData):
   if (!wrongMode.success) return { message: "오답 출제 방식을 골라 주세요." };
   const p = await pendingAssessment(id);
   if ("error" in p) return { message: p.error };
+  ensureDailyBackup(); // 그날 첫 변경 전 백업 (CLAUDE.md §3.10)
   // 오답 출제 방식은 문항 수·구성에 영향이 없어 [승인]에서도 고를 수 있다 (매쓰플랫 오답 학습지를 만드는 방법만 다르다)
   const final: Prescription = { ...p.rx, plan: { ...p.rx.plan, wrongMode: wrongMode.data } };
   const nextId = await commit(id, "APPROVED", p.rx, final, null, null);
@@ -198,6 +200,7 @@ export async function modifyPrescription(_prev: FormState, formData: FormData): 
     wrongMode: formData.get("wrongMode"),
   });
   if (!parsed.success) return { message: "입력값을 확인해 주세요.", fieldErrors: zodFieldErrors(parsed.error) };
+  ensureDailyBackup(); // 그날 첫 변경 전 백업 (CLAUDE.md §3.10)
   const input = parsed.data;
 
   const p = await pendingAssessment(input.assessmentId);
